@@ -4,11 +4,17 @@ An mdBook of reference notes for PyTorch and Lightning. Pages live in `src/` and
 
 ## Writing notes
 
-- **Follow the template.** `src/00-template/` shows the layout of a section and of a page: what it is, why, the PyTorch code, the Lightning code, gotchas. Adding a section is described in `src/00-template/intro.md`.
+- **Follow the template.** `PAGE_TEMPLATE.md` (repo root, not part of the book) shows the layout of a page and every kind of block used: what it is, why, the PyTorch code, the Lightning code, gotchas.
+- **Adding a section:**
+  1. Create a folder `src/NN-section-name/` with an `intro.md` that lists its pages and holds the setup its snippets share (see `src/01-concepts/intro.md`).
+  2. Add one file per page: `01-page-name.md`, `02-page-name.md`, ...
+  3. List the section and its pages in `src/SUMMARY.md`. Every listed page must exist.
+  4. Add the section to the table in `src/intro.md`.
+  5. Run `mdbook build`.
 - **Run every snippet before adding it**, and make printed values shown in comments match the real output. Say so when code needs a GPU.
 - Snippets in a section reuse the setup in that section's `intro.md`. Do not redefine the model and data on every page.
 - Use the current APIs: `torch.autocast(...)` and `torch.amp.GradScaler(...)`, not `torch.cuda.amp.*`. Lightning is `import lightning as L`.
-- **Never hotlink images.** Download every image into the `images/` folder next to the page (for example `src/01-training-techniques/images/`) and reference it with a relative path, so links cannot break.
+- **Never hotlink images.** Download every image into the `images/` folder next to the page (for example `src/02-training-techniques/images/`) and reference it with a relative path, so links cannot break.
 - Give each image a descriptive `snake_case` filename and meaningful alt text.
 - Embed with `<img src="images/name.png" alt="..." style="background: #fff; padding: 8px; border-radius: 6px;">` so it stays readable in dark themes.
 - Put a credit line directly under each image: `*Image: [source](url) (license).*`. This is personal & private learning resource, so strict license compliance is not required.

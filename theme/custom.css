@@ -4,3 +4,16 @@ hr{
     height: 1px;
     border: 0;
 }
+
+/* Thin, faint horizontal scrollbars on code blocks and wide tables. */
+pre,
+pre > code,
+.table-wrapper {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(128, 128, 128, 0.25) transparent;
+}
+pre:hover,
+pre > code:hover,
+.table-wrapper:hover {
+    scrollbar-color: rgba(128, 128, 128, 0.55) transparent;
+}

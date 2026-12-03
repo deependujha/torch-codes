@@ -6,6 +6,7 @@ Helpful codes and to-the-point notes for PyTorch and Lightning.
 
 | Section | Pages |
 |---|---|
-| [Training Techniques](./01-training-techniques/intro.md) | [Mixed Precision (AMP)](./01-training-techniques/01-mixed-precision.md), [Gradient Clipping](./01-training-techniques/02-gradient-clipping.md), [LR Schedulers](./01-training-techniques/03-lr-schedulers.md) |
+| [Concepts](./01-concepts/intro.md) | [Module vs Parameter vs Buffer](./01-concepts/01-module-parameter-buffer.md) |
+| [Training Techniques](./02-training-techniques/intro.md) | [Mixed Precision (AMP)](./02-training-techniques/01-mixed-precision.md), [Gradient Clipping](./02-training-techniques/02-gradient-clipping.md), [LR Schedulers](./02-training-techniques/03-lr-schedulers.md) |
 
 Each section's first page lists its pages.

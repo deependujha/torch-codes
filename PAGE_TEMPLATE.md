@@ -69,4 +69,4 @@ trainer = L.Trainer(max_epochs=1)
 > [!WARNING]
 > Something that fails silently.
 
-Link to another page: [Template](./intro.md).
+Link to another page: [Section intro](./intro.md).
