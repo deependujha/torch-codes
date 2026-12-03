@@ -1,0 +1,29 @@
+[book]
+title = "Torch Codes"
+description = "Helpful codes and to-the-point notes for PyTorch and Lightning"
+authors = ["deependujha"]
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[preprocessor.pagetoc]
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+mathjax-support = true
+sidebar-header-nav = false
+additional-css = ["theme/pagetoc.css", "theme/custom.css"]
+additional-js = ["theme/pagetoc.js", "theme/external_links.js"]
+site-url = "/torch-codes/"
+git-repository-url = "https://github.com/deependujha/torch-codes"
+edit-url-template = "https://github.com/deependujha/torch-codes/edit/main/{path}"
+
+[output.html.search]
+enable = true
+
+[output.html.fold]
+enable = true
+level = 0
