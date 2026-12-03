@@ -166,6 +166,91 @@ scaler.load_state_dict(state)
 
 ---
 
+## Skipped optimizer steps
+
+`scaler.step(optimizer)` does not always call `optimizer.step()`. It checks the unscaled gradients first, and if **any** of them is `inf` or `NaN` it skips the update. The weights stay as they were, and `scaler.update()` halves the scale factor.
+
+### When it skips
+
+| Situation | What happens | Healthy? |
+|---|---|---|
+| **Scale factor too large at the start.** It begins at 65536. A scaled gradient goes above the fp16 maximum and becomes `inf`. | A few skips in the first steps, the factor halves each time until the gradients fit. | Yes |
+| **Scale factor grown too far.** `update()` doubles the factor after 2000 steps in a row without a skip, until a gradient overflows again. | One skipped step now and then, all through training. This is how the scaler finds the largest safe factor. | Yes |
+| **The loss is really `NaN` or `inf`.** Bad input, a division by zero, an overflow in the forward pass. | **Every** step is skipped and the factor shrinks towards zero. No error is raised. | No, training is dead |
+
+Tell them apart by watching the scale factor:
+
+```python
+# healthy: stays around a large value. Falling step after step: the loss is NaN
+print(scaler.get_scale())
+```
+
+In a healthy run, skips are rare: on the order of one per 2000 steps.
+
+### What about the LR scheduler?
+
+A per-step scheduler is normally stepped right after the optimizer. When the optimizer step was skipped, should the scheduler step be skipped too?
+
+**Recommended: no. Step the scheduler every time.**
+
+```python
+scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=1e-3, total_steps=len(train_loader))
+
+for x, y in train_loader:
+    x, y = x.to(device), y.to(device)
+    optimizer.zero_grad()
+
+    with torch.autocast(device_type=device, dtype=torch.float16, enabled=use_amp):
+        loss = loss_fn(model(x), y)
+
+    scaler.scale(loss).backward()
+    scaler.step(optimizer)
+    scaler.update()
+    scheduler.step()  # every batch, whether or not the optimizer stepped
+```
+
+Why this is fine:
+
+- **The schedule stays on plan.** It is sized as `epochs * len(train_loader)` and stepped once per batch, so it finishes exactly at the end of training. It can never run past `total_steps`.
+- **The drift is negligible.** After a skip the scheduler is one step ahead of the optimizer. With about one skip per 2000 steps, that is a handful of steps over a whole run.
+- **If skips are frequent, the scheduler is not the problem.** The loss is `NaN` and the run is already dead.
+
+### The conditional version
+
+To step the scheduler only when the optimizer really stepped, compare the scale factor before and after `update()`. It only drops when the step was skipped.
+
+```python
+scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=1e-3, total_steps=len(train_loader))
+
+for x, y in train_loader:
+    x, y = x.to(device), y.to(device)
+    optimizer.zero_grad()
+
+    with torch.autocast(device_type=device, dtype=torch.float16, enabled=use_amp):
+        loss = loss_fn(model(x), y)
+
+    scaler.scale(loss).backward()
+    scale_before = scaler.get_scale()
+    scaler.step(optimizer)
+    scaler.update()
+    if scaler.get_scale() >= scale_before:  # the optimizer stepped
+        scheduler.step()
+```
+
+Why one would add it:
+
+- **To silence a warning.** If the **very first** step is skipped, PyTorch warns: "Detected call of `lr_scheduler.step()` before `optimizer.step()`". It only checks on the scheduler's first call, so later skips never warn. The warning is harmless here, but the conditional removes it.
+- **To keep the learning rate tied to real updates.** Every learning rate in the schedule is then used for exactly one weight update. This matters most during a short warmup, where a few skipped steps at the start would otherwise use up part of the ramp.
+
+What it costs: the scheduler takes fewer steps than planned, so the schedule ends a few steps short of its final value. Also harmless.
+
+Both versions are correct, and in a healthy run they differ by a few steps out of thousands. Pick the simple one unless the warning bothers you.
+
+> [!NOTE]
+> This is not the same as **gradient accumulation**. There the optimizer steps only every N batches on purpose, and the scheduler **must** step with it, not every batch. Stepping it every batch would run the schedule N times too fast, and `OneCycleLR` would raise when it passes `total_steps`.
+
+---
+
 ## Lightning
 
 To be done.
@@ -187,5 +272,5 @@ To be done.
           loss = loss_fn(logits.float(), y)
   ```
 
-- **Skipped steps and schedulers.** When `scaler.step` skips the optimizer step, a per-step LR scheduler stepped right after it triggers a "`lr_scheduler.step()` before `optimizer.step()`" warning. It is rare and mostly happens in the first few steps.
+- **`scaler.step` sometimes skips the optimizer step**, and a loss that is really `NaN` makes it skip every step without an error. See [Skipped optimizer steps](#skipped-optimizer-steps).
 - **No speedup?** AMP only speeds up GPU compute. If data loading is the bottleneck, or the model is tiny, nothing changes.
