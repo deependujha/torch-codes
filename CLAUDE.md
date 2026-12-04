@@ -5,6 +5,7 @@ An mdBook of reference notes for PyTorch and Lightning. Pages live in `src/` and
 ## Writing notes
 
 - **Follow the template.** `PAGE_TEMPLATE.md` (repo root, not part of the book) shows the layout of a page and every kind of block used: what it is, why, the PyTorch code, the Lightning code, gotchas.
+- **Lightning block only where Lightning has its own way of doing it.** Feature pages (LR schedulers, gradient clipping, AMP, ...) get a `## Lightning` section. Concept pages (modules, hooks, grad modes, ...) do not.
 - **Adding a section:**
   1. Create a folder `src/NN-section-name/` with an `intro.md` that lists its pages and holds the setup its snippets share (see `src/01-concepts/intro.md`).
   2. Add one file per page: `01-page-name.md`, `02-page-name.md`, ...

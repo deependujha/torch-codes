@@ -190,67 +190,6 @@ for epoch in range(3):
 
 ---
 
-## Lightning
-
-The `Trainer` sets both switches for you. This module prints them:
-
-```python
-import lightning as L
-
-
-class LitModes(L.LightningModule):
-    def __init__(self):
-        super().__init__()
-        self.net = nn.Sequential(nn.Linear(4, 8), nn.BatchNorm1d(8), nn.Dropout(0.5), nn.Linear(8, 2))
-
-    def show(self, name):
-        print(name, self.training, torch.is_grad_enabled(), torch.is_inference_mode_enabled())
-
-    def training_step(self, batch, batch_idx):
-        x, y = batch
-        if batch_idx == 0:
-            self.show("train")
-        return nn.functional.cross_entropy(self.net(x), y)
-
-    def validation_step(self, batch, batch_idx):
-        if batch_idx == 0:
-            self.show("val  ")
-
-    def configure_optimizers(self):
-        return torch.optim.SGD(self.parameters(), lr=0.1)
-
-
-quiet = dict(logger=False, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
-lit = LitModes()
-
-#                                      training  grad   inference_mode
-trainer = L.Trainer(max_epochs=1, num_sanity_val_steps=0, **quiet)
-trainer.fit(lit, train_loader, val_loader)
-# train True True False
-# val   False False False
-
-trainer.validate(lit, val_loader, verbose=False)
-# val   False False True
-
-trainer = L.Trainer(inference_mode=False, **quiet)
-trainer.validate(lit, val_loader, verbose=False)
-# val   False False False
-```
-
-- There is no `train()`, `eval()`, `no_grad()` or `inference_mode()` in your code.
-- `trainer.validate`, `trainer.test` and `trainer.predict` run under `inference_mode`.
-- Validation that runs **inside `fit`** uses `no_grad` instead (checked on Lightning 2.6).
-- `L.Trainer(inference_mode=False)` makes everything use `no_grad`. Use it when a validation or test step needs gradients turned back on with `torch.enable_grad()`, which does not work inside inference mode.
-
-| PyTorch | Lightning |
-|---|---|
-| `model.train()` before the training batches | done by the `Trainer` |
-| `model.eval()` before validation | done by the `Trainer` |
-| `with torch.inference_mode():` | done by the `Trainer`, on by default |
-| `with torch.no_grad():` | `L.Trainer(inference_mode=False)` |
-
----
-
 ## Gotcha: `no_grad` without `eval()`
 
 `no_grad` does not put layers in inference behaviour. In train mode Dropout still drops, and BatchNorm still updates its running mean, even though no gradients exist:
@@ -348,9 +287,6 @@ print(model[1].training)  # True    the frozen layer is back in train mode
 model[1].eval()           # call it again after every model.train()
 print(model.training, model[1].training)  # True False
 ```
-
-> [!NOTE]
-> Lightning keeps this for you. A module you put in eval mode before `fit` is still in eval mode during training steps, also after a validation run (checked on Lightning 2.6).
 
 ---
 
