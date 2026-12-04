@@ -76,6 +76,24 @@ show(lambda opt: StepLR(opt, step_size=2, gamma=0.1), n=6)
 
 `MultiStepLR(opt, milestones=[30, 60], gamma=0.1)` is the same idea with drops at chosen points.
 
+### ConstantLR
+
+Multiply the learning rate by a fixed `factor` for the first `total_iters` calls, then go back to the base learning rate. The name is a little misleading: it is constant in two flat pieces, with one jump.
+
+```python
+from torch.optim.lr_scheduler import ConstantLR
+
+show(lambda opt: ConstantLR(opt, factor=0.5, total_iters=3), n=6)
+# [0.05, 0.05, 0.05, 0.1, 0.1, 0.1]
+```
+
+The defaults are `factor=1/3` and `total_iters=5`. Two uses:
+
+- **A crude warmup**: a few calls at a lower learning rate, then the full one. `LinearLR` is the smoother version.
+- **A flat piece inside `SequentialLR`**: with `factor=1.0` it just holds the base learning rate, for example between a warmup and a decay ([shown below](#warmup--cosine)).
+
+If you want one learning rate for the whole run, you do not need a scheduler at all.
+
 ### CosineAnnealingLR
 
 Follow half a cosine wave from the base learning rate down to `eta_min` (default 0) over `T_max` calls. Slow at the start, fast in the middle, slow at the end.
@@ -110,6 +128,24 @@ show(
 
 This is the most common schedule for transformers.
 
+To keep the peak learning rate for a while before decaying, put a `ConstantLR` with `factor=1.0` in the middle:
+
+```python
+show(
+    lambda opt: SequentialLR(
+        opt,
+        schedulers=[
+            LinearLR(opt, start_factor=0.1, end_factor=1.0, total_iters=3),  # warmup: 3 calls
+            ConstantLR(opt, factor=1.0, total_iters=3),                      # hold: 3 calls
+            CosineAnnealingLR(opt, T_max=4),                                 # decay: 4 calls
+        ],
+        milestones=[3, 6],
+    ),
+    n=10,
+)
+# [0.01, 0.04, 0.07, 0.1, 0.1, 0.1, 0.1, 0.08536, 0.05, 0.01464]
+```
+
 ### OneCycleLR
 
 Warmup and decay in one scheduler: ramp up to `max_lr`, then anneal down to almost zero. It must be stepped **per step**, and it needs the total number of steps.
@@ -128,10 +164,27 @@ show(lambda opt: OneCycleLR(opt, max_lr=0.1, total_steps=10), n=10)
 | Scheduler | Shape | Usual unit |
 |---|---|---|
 | `StepLR`, `MultiStepLR` | Drops by `gamma` at fixed points | epoch |
+| `ConstantLR` | Flat at `lr * factor`, then flat at `lr` | either |
 | `CosineAnnealingLR` | Smooth decay to `eta_min` | either |
 | `LinearLR` + `SequentialLR` | Warmup, then any decay | step |
 | `OneCycleLR` | Warmup and decay built in | step only |
 | `ReduceLROnPlateau` | Drops when a metric stops improving | validation check |
+
+### Which one to use
+
+Rules of thumb, not laws. They describe what is typically done, and the best choice still depends on the model and the data.
+
+| Situation | Typical choice |
+|---|---|
+| Transformers, or anything trained with Adam / AdamW from scratch | Linear warmup + cosine decay, per step |
+| Fine-tuning a pretrained model | Short linear warmup, then linear or cosine decay to 0, with a small base learning rate |
+| CNNs trained with SGD + momentum | `MultiStepLR` (the classic recipe), or cosine |
+| A fixed, short training budget and you want to converge fast | `OneCycleLR` |
+| You do not know how long training will take, or the loss curve is hard to predict | `ReduceLROnPlateau` |
+| Debugging, quick experiments, small models with Adam | No scheduler |
+| Want the peak learning rate held for a while | `ConstantLR(factor=1.0)` between warmup and decay |
+
+When unsure, start with warmup + cosine. It works well in most setups and has only one thing to tune, the warmup length (a few percent of the total steps).
 
 ---
 
