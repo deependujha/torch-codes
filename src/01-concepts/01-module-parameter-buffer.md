@@ -124,7 +124,7 @@ except TypeError as e:
 
 You make one with `self.register_buffer("name", tensor)`. After that you use it as `self.name`.
 
-**A buffer can change, but your code changes it, not the optimizer.** `BatchNorm` is the standard example. Its running mean is a buffer that it updates on every forward pass in train mode:
+**A buffer can change, but your code changes it, not the optimizer.** `BatchNorm` is the standard example. Its running mean is a buffer that it updates on every forward pass in train mode, with no optimizer involved:
 
 ```python
 bn = nn.BatchNorm1d(3)
@@ -133,16 +133,11 @@ print([n for n, _ in bn.named_buffers()])     # ['running_mean', 'running_var', 
 
 xb = torch.randn(64, 3) + 5.0  # data with mean around 5
 
-bn.train()
-bn(xb)
+bn(xb)  # a new layer is in train mode
 print(bn.running_mean)  # tensor([0.4969, 0.5156, 0.5140])   moved from 0
-
-bn.eval()
-bn(xb)
-print(bn.running_mean)  # tensor([0.4969, 0.5156, 0.5140])   eval mode does not update it
 ```
 
-The mean went from 0 to about 0.5 because each update is `0.9 * old + 0.1 * batch_mean`, and the batch mean is near 5.
+The mean went from 0 to about 0.5 because each update is `0.9 * old + 0.1 * batch_mean`, and the batch mean is near 5. In eval mode it does not update. See [train / eval vs no_grad / inference_mode](./02-train-eval-no-grad-inference-mode.md).
 
 Updating your own buffer works in place or by assigning a new tensor. Either way it stays a buffer:
 
@@ -360,33 +355,10 @@ print(len(list(Bad().parameters())), len(list(Good().parameters())))  # 0 6
 
 ---
 
-## Gotcha: a frozen BatchNorm still changes
-
-Freezing only stops parameters. The running mean and variance are buffers, and they keep updating as long as the layer is in train mode:
-
-```python
-bn = nn.BatchNorm1d(3)
-bn.requires_grad_(False)  # "frozen"
-
-bn(torch.randn(64, 3) + 5.0)
-print(bn.running_mean)  # tensor([0.5182, 0.5072, 0.5263])   changed anyway
-
-bn.eval()
-bn(torch.randn(64, 3) + 5.0)
-print(bn.running_mean)  # tensor([0.5182, 0.5072, 0.5263])   now it stays
-```
-
-When you freeze part of a model, also call `.eval()` on that part.
-
-> [!WARNING]
-> `model.train()` puts every inner module back in train mode, including the frozen part. Call `.eval()` on it again after each `model.train()`.
-
----
-
 ## More gotchas
 
 - **Forgetting `super().__init__()`.** Assigning a layer before it raises `AttributeError: cannot assign module before Module.__init__() call`. Call it first in `__init__`.
-- **`eval()` does not turn off gradients.** It only switches layer behaviour (Dropout, BatchNorm). For inference use both `model.eval()` and `torch.no_grad()`.
+- **Freezing a BatchNorm layer does not stop its running statistics.** They are buffers, not parameters. See [a frozen BatchNorm still changes](./02-train-eval-no-grad-inference-mode.md#gotcha-a-frozen-batchnorm-still-changes).
 - **Changing a parameter inside `forward()`.** In-place edits break autograd (`a leaf Variable that requires grad is being used in an in-place operation`). If the model updates a value itself, that value should be a buffer.
 - **Creating the optimizer too early.** The optimizer keeps the tensors it was given when it was created. Parameters you add or replace later are not in it. Create the optimizer last.
 - **Turning an attribute into a buffer breaks old checkpoints.** The new key is missing from the old file, so strict loading fails. Load with `strict=False`, or register the buffer with `persistent=False`.
