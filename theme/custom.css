@@ -5,15 +5,17 @@ hr{
     border: 0;
 }
 
-/* Thin, faint horizontal scrollbars on code blocks and wide tables. */
+/* Thin, faint scrollbars on code blocks, wide tables and the page TOC. */
 pre,
 pre > code,
-.table-wrapper {
+.table-wrapper,
+.pagetoc {
     scrollbar-width: thin;
     scrollbar-color: rgba(128, 128, 128, 0.25) transparent;
 }
 pre:hover,
 pre > code:hover,
-.table-wrapper:hover {
+.table-wrapper:hover,
+.pagetoc:hover {
     scrollbar-color: rgba(128, 128, 128, 0.55) transparent;
 }

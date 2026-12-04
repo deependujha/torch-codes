@@ -1,63 +1,285 @@
-# Hooks
+# Hooks, Backward Pass & retain_graph
 
-A hook is a function you attach to a module or a tensor. PyTorch calls it for you at a fixed moment: before or after the forward pass, during the backward pass, or when a `state_dict` is saved or loaded.
+Hooks let you run your own function inside the forward or backward pass. To use the backward ones you first need a clear picture of what the backward pass does, so this page starts there.
 
-Use hooks to look at (or change) values inside a model without editing the model's code: print shapes, grab the output of a middle layer, watch gradients, fix old checkpoints.
+## Backward Pass
+
+### Forward vs backward computation
+
+The forward pass is just value construction:
+
+\\[ y_1 = f(x, W_1) \\]
+
+\\[ y_2 = f(y_1, W_2) \\]
+
+\\[ y_3 = f(y_2, W_3) \\]
+
+\\[ L = \text{LossFn}(y_3, t) \\]
+
+Nothing "learns" here. We are just building a computation graph.
+
+The backward pass is **graph traversal in reverse**, applying the chain rule locally at each node.
+
+Calling:
 
 ```python
-handle = layer.register_forward_hook(lambda module, args, output: print(output.shape))
-model(x)         # the hook runs when `layer` runs
-handle.remove()  # stop it
+loss.backward()
 ```
 
-All hooks at a glance. "Return" is what the hook may return to replace a value. Returning nothing changes nothing.
+starts it with:
 
-| On | Method | Runs | Hook arguments | Return |
+\\[ \frac{\partial L}{\partial L} = 1 \\]
+
+This is not deep, just the seed. From here, every node asks:
+
+> "Given the gradient of my output, how do I produce gradients of my inputs and parameters?"
+
+---
+
+### Step-by-step backward flow
+
+**1. Loss node**
+
+\\[ \frac{\partial L}{\partial y_3} \quad \text{(defined by the loss function)} \\]
+
+**2. Layer 3**
+
+Given \\( y_3 = f(y_2, W_3) \\):
+
+\\[ \text{gradient w.r.t. weights} = \frac{\partial L}{\partial W_3} = \frac{\partial L}{\partial y_3} \cdot \frac{\partial y_3}{\partial W_3} \\]
+
+\\[ \text{gradient w.r.t. input} = \frac{\partial L}{\partial y_2} = \frac{\partial L}{\partial y_3} \cdot \frac{\partial y_3}{\partial y_2} \\]
+
+Two outputs. Always two. One gradient is for updating the parameters, the other is for passing the learning signal back to earlier layers.
+
+**3. Layer 2**
+
+Same pattern:
+
+\\[ \text{gradient w.r.t. weights} = \frac{\partial L}{\partial W_2} = \frac{\partial L}{\partial y_2} \cdot \frac{\partial y_2}{\partial W_2} \\]
+
+\\[ \text{gradient w.r.t. input} = \frac{\partial L}{\partial y_1} = \frac{\partial L}{\partial y_2} \cdot \frac{\partial y_2}{\partial y_1} \\]
+
+And so on until the input. This is the whole backward pass.
+
+---
+
+### Why we compute **both** gradients
+
+Every layer consumes a gradient and produces **two kinds of gradients**:
+
+```text
+incoming gradient
+        ↓
+┌─────────────────┐
+│     Layer       │
+└─────────────────┘
+   ↓           ↓
+parameter grad   input grad
+```
+
+- **Parameter gradients** are used by the optimizer to update the model's weights.
+- **Input gradients** carry the learning signal backward so earlier layers can compute their own gradients.
+
+If we only computed parameter gradients, the signal would stop at that layer. Earlier layers would receive nothing, and learning would silently fail. Backward is not just about updating weights. It is about **moving information backward through the graph**.
+
+---
+
+### Where the dependency shows up (explicitly)
+
+Let:
+
+\\[ h = \text{Layer}_1(x), \quad y = \text{Layer}_2(h), \quad L = \text{Loss}(y) \\]
+
+Then the gradient of the loss w.r.t. Layer 1's parameters is:
+
+\\[ \frac{\partial L}{\partial W_1} = \underbrace{\frac{\partial L}{\partial h}}_{\text{from Layer 2}} \cdot \frac{\partial h}{\partial W_1} \\]
+
+And that first term:
+
+\\[ \frac{\partial L}{\partial h} = \frac{\partial L}{\partial y} \cdot \frac{\partial y}{\partial h} \\]
+
+is **exactly the input gradient computed by Layer 2**.
+
+> No input gradient → chain rule breaks → learning stops.
+
+So each gradient is a product of two things:
+
+- the **upstream gradient**, which comes from the next layer;
+- the **local derivative**, which comes from this layer's own forward math.
+
+> [!NOTE]
+> \\( \frac{\partial h}{\partial W_1} \\) comes from Layer 1's own forward definition \\( h = f(x, W_1) \\). It is a local derivative and does not depend on the loss or on Layer 2.
+
+The same thing in code, with one number per layer so it can be checked by hand:
+
+```python
+import torch
+
+x = torch.tensor(2.0)
+w1 = torch.tensor(3.0, requires_grad=True)
+w2 = torch.tensor(4.0, requires_grad=True)
+
+h = w1 * x   # layer 1 -> 6
+y = w2 * h   # layer 2 -> 24
+L = y ** 2   # loss    -> 576
+
+h.retain_grad()  # keep the gradient of middle values so we can print them
+y.retain_grad()
+L.backward()
+
+print(y.grad)   # tensor(48.)    dL/dy  = 2 * y
+print(w2.grad)  # tensor(288.)   dL/dw2 = dL/dy * h      (parameter grad of layer 2)
+print(h.grad)   # tensor(192.)   dL/dh  = dL/dy * w2     (input grad of layer 2)
+print(w1.grad)  # tensor(384.)   dL/dw1 = dL/dh * x      (needs the line above)
+```
+
+---
+
+## `retain_graph=True`
+
+During the forward pass, PyTorch builds a computation graph that records every operation on tensors with `requires_grad=True`. The backward pass walks this graph to compute gradients.
+
+By default, **calling `backward()` frees the graph** to save memory. Once freed, the same graph cannot be used again.
+
+```python
+x = torch.tensor(1.0, requires_grad=True)
+y = x ** 2
+
+y.backward()  # computes dy/dx and frees the graph
+
+try:
+    y.backward()
+except RuntimeError as e:
+    print(e)
+# Trying to backward through the graph a second time (or directly access saved tensors after they
+# have already been freed). Saved intermediate values of the graph are freed when you call
+# .backward() or autograd.grad(). Specify retain_graph=True if you need to backward through the
+# graph a second time or if you need to access saved tensors after calling backward.
+```
+
+This is intentional: most training loops need **one backward pass per forward pass**.
+
+---
+
+### What `retain_graph=True` changes
+
+It tells autograd **not to free the graph** after the backward pass, so you can call `backward()` again on the **same forward graph**, at the cost of more memory.
+
+```python
+x = torch.tensor(1.0, requires_grad=True)
+y = x ** 2
+
+y.backward(retain_graph=True)
+print(x.grad)  # tensor(2.)
+
+y.backward()
+print(x.grad)  # tensor(4.)   gradients accumulate
+```
+
+Gradients **accumulate** by default. The second backward adds to the first.
+
+> [!WARNING]
+> Leave `retain_graph` off on the last backward call, so the graph is freed once all backward passes are done.
+
+---
+
+### When `retain_graph=True` is actually needed
+
+Only when **several backward passes depend on the same forward computation**.
+
+**1. Multiple losses from the same graph**
+
+For example adversarial setups, where several losses share part of the forward graph.
+
+```python
+from torch import nn
+
+torch.manual_seed(0)
+model = nn.Linear(3, 1)
+inp = torch.randn(4, 3)
+
+out = model(inp)
+loss1 = out.pow(2).mean()
+loss2 = out.abs().mean()
+
+loss1.backward(retain_graph=True)  # the graph must survive for loss2
+loss2.backward()                   # last one: let the graph go
+```
+
+Both losses depend on the same `out`, so the graph must survive the first backward.
+
+> [!TIP]
+> If you just want the sum of the gradients, add the losses and call backward once. It gives the same result and needs no `retain_graph`:
+>
+> ```python
+> grad_two_calls = model.weight.grad.clone()
+> model.zero_grad()
+>
+> out = model(inp)
+> (out.pow(2).mean() + out.abs().mean()).backward()
+> print(torch.allclose(grad_two_calls, model.weight.grad))  # True
+> ```
+
+**2. Higher-order gradients**
+
+A gradient of a gradient. `create_graph=True` records the backward pass itself as a new graph, so you can call backward on the result. It also keeps the original graph.
+
+```python
+x = torch.tensor(2.0, requires_grad=True)
+y = x ** 3
+
+(g,) = torch.autograd.grad(y, x, create_graph=True)
+print(g)       # tensor(12., grad_fn=<MulBackward0>)   dy/dx   = 3 * x^2
+
+g.backward()
+print(x.grad)  # tensor(12.)                           d2y/dx2 = 6 * x
+```
+
+---
+
+## Hooks in PyTorch tensors and modules
+
+Hooks let you **inject custom behaviour** at fixed points of the forward or backward pass without changing the code of the model or the loss.
+
+- When you attach a hook to a tensor or a module, PyTorch calls it automatically at the right time.
+- Attaching a hook returns a `handle`. Call `handle.remove()` to stop the hook and free it.
+- **Hooks observe or modify values when the graph is run, not when it is built.**
+
+All of them at a glance. "Can return" is what a hook may return to replace a value. Returning nothing changes nothing.
+
+| On | Method | Runs | Hook arguments | Can return |
 |---|---|---|---|---|
+| Tensor | `register_hook` | each time a gradient for the tensor is computed | `grad` | new `grad` |
+| Tensor | `register_post_accumulate_grad_hook` | after the gradient is added into `.grad` | `tensor` | |
 | Module | `register_forward_pre_hook` | before `forward` | `module, args` | new `args` |
 | Module | `register_forward_hook` | after `forward` | `module, args, output` | new `output` |
 | Module | `register_full_backward_pre_hook` | backward, before the module's gradients are computed | `module, grad_output` | new `grad_output` |
 | Module | `register_full_backward_hook` | backward, after the module's gradients are computed | `module, grad_input, grad_output` | new `grad_input` |
-| Tensor | `register_hook` | every time a gradient for the tensor is computed | `grad` | new `grad` |
-| Tensor | `register_post_accumulate_grad_hook` | after the gradient is added into `.grad` | `tensor` | |
 | Module | `register_state_dict_pre_hook` | before `state_dict()` | `module, prefix, keep_vars` | |
 | Module | `register_state_dict_post_hook` | after `state_dict()` | `module, state_dict, prefix, local_metadata` | |
 | Module | `register_load_state_dict_pre_hook` | before `load_state_dict()` | `module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs` | |
 | Module | `register_load_state_dict_post_hook` | after `load_state_dict()` | `module, incompatible_keys` | |
 
----
-
-## Setup
+### Get all register hooks
 
 ```python
 import torch
 from torch import nn
 
-torch.manual_seed(0)
 
-net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
-x = torch.randn(3, 4)
-```
-
-Everything runs on CPU.
-
----
-
-## PyTorch
-
-### Listing the hooks
-
-Every hook method starts with `register` and ends with `hook`, so you can list them:
-
-```python
-def hook_names(obj):
-    return [n for n in dir(obj) if n.startswith("register") and n.endswith("hook")]
+def is_register_hook(name: str):
+    return name.startswith("register") and name.endswith("hook")
 
 
-print(hook_names(torch.ones(1)))
+def get_all_register_hooks(obj: object):
+    return [fn for fn in dir(obj) if is_register_hook(fn)]
+
+
+print(get_all_register_hooks(torch.tensor(1.0, requires_grad=True)))
 # ['register_hook', 'register_post_accumulate_grad_hook']
 
-print(hook_names(net))
+print(get_all_register_hooks(nn.Linear(2, 2)))
 # ['register_backward_hook', 'register_forward_hook', 'register_forward_pre_hook',
 #  'register_full_backward_hook', 'register_full_backward_pre_hook',
 #  'register_load_state_dict_post_hook', 'register_load_state_dict_pre_hook',
@@ -66,222 +288,52 @@ print(hook_names(net))
 
 `register_backward_hook` is the old, deprecated version of `register_full_backward_hook`. Do not use it.
 
-### Handles: adding and removing
+---
 
-Every `register_...` call returns a handle. The hook stays on until you call `handle.remove()`. A handle also works with `with`, which removes it at the end of the block:
+### Tensor Hooks 🪝
 
-```python
-def say_hi(module, args, output):
-    print("hi from", type(module).__name__)
+#### `register_hook`
 
+Called every time a gradient is computed for the tensor during a backward pass. It gets the gradient of **that one backward pass**, before it is added into `.grad`.
 
-handle = net[0].register_forward_hook(say_hi)
-net(x)  # hi from Linear
-handle.remove()
-net(x)  # prints nothing
+#### `register_post_accumulate_grad_hook`
 
-with net[0].register_forward_hook(say_hi):
-    net(x)  # hi from Linear
-net(x)      # prints nothing
-```
-
-### Forward hooks
-
-**`register_forward_pre_hook`** runs before the module's `forward`. `args` is a tuple of the positional inputs.
-
-```python
-def pre(module, args):
-    print(type(module).__name__, "got", tuple(args[0].shape))
-
-
-h = net[0].register_forward_pre_hook(pre)
-net(x)  # Linear got (3, 4)
-h.remove()
-```
-
-Return a tuple to replace the input:
-
-```python
-lin = nn.Linear(2, 1, bias=False)
-with torch.no_grad():
-    lin.weight.fill_(1.0)
-inp = torch.tensor([[1.0, 2.0]])
-
-print(lin(inp))  # tensor([[3.]], grad_fn=<MmBackward0>)
-
-h = lin.register_forward_pre_hook(lambda module, args: (args[0] * 2,))
-print(lin(inp))  # tensor([[6.]], grad_fn=<MmBackward0>)
-h.remove()
-```
-
-**`register_forward_hook`** runs after `forward` and also gets the output. Putting one on every layer prints the shape at each step:
-
-```python
-def post(module, args, output):
-    print(type(module).__name__, tuple(args[0].shape), "->", tuple(output.shape))
-
-
-handles = [m.register_forward_hook(post) for m in net]
-net(x)
-# Linear (3, 4) -> (3, 8)
-# ReLU (3, 8) -> (3, 8)
-# Linear (3, 8) -> (3, 2)
-for h in handles:
-    h.remove()
-```
-
-Return a value to replace the output:
-
-```python
-h = lin.register_forward_hook(lambda module, args, output: torch.zeros_like(output))
-print(lin(inp))  # tensor([[0.]])
-h.remove()
-```
-
-**Getting the output of a middle layer.** This is the most common use: store the output in a dict.
-
-```python
-features = {}
-
-
-def save_to(name):
-    def hook(module, args, output):
-        features[name] = output.detach()
-    return hook
-
-
-h = net[1].register_forward_hook(save_to("relu"))
-net(x)
-h.remove()
-
-print(features["relu"].shape, features["relu"].requires_grad)
-# torch.Size([3, 8]) False
-```
-
-**Keyword arguments.** By default a hook only sees positional inputs. Pass `with_kwargs=True` and the hook gets `kwargs` as well:
-
-```python
-def with_kw(module, args, kwargs, output):
-    print(len(args), kwargs.keys())
-
-
-mha = nn.MultiheadAttention(4, 2, batch_first=True)
-h = mha.register_forward_hook(with_kw, with_kwargs=True)
-q = torch.randn(1, 3, 4)
-mha(q, q, q, need_weights=False)  # 3 dict_keys(['need_weights'])
-h.remove()
-```
-
-Other options: `prepend=True` runs this hook before the ones already registered, and `always_call=True` (forward hook only) runs it even when `forward` raises an error.
-
-### Backward hooks
-
-During `backward()`, gradients flow from the loss back to the input, one layer at a time. Each layer receives the gradient of the loss with respect to its **output**, and produces the gradient with respect to its **input**, which is handed to the layer before it.
-
-```text
-forward:    x ──> [ layer ] ──> y
-
-backward:   grad_input <── [ layer ] <── grad_output
-            (dLoss/dx)                   (dLoss/dy)
-```
-
-- `register_full_backward_pre_hook` gets `grad_output` only, before the layer's gradients are computed.
-- `register_full_backward_hook` gets both, after they are computed.
-
-Both are tuples, because a module can have several inputs and outputs.
-
-```python
-def bpre(module, grad_output):
-    print("pre :", type(module).__name__, [tuple(g.shape) for g in grad_output])
-
-
-def bfull(module, grad_input, grad_output):
-    print(
-        "full:",
-        type(module).__name__,
-        [None if g is None else tuple(g.shape) for g in grad_input],
-        [tuple(g.shape) for g in grad_output],
-    )
-
-
-hs = []
-for m in net:
-    hs.append(m.register_full_backward_pre_hook(bpre))
-    hs.append(m.register_full_backward_hook(bfull))
-
-net(x).sum().backward()
-# pre : Linear [(3, 2)]
-# full: Linear [(3, 8)] [(3, 2)]
-# pre : ReLU [(3, 8)]
-# full: ReLU [(3, 8)] [(3, 8)]
-# pre : Linear [(3, 8)]
-# full: Linear [None] [(3, 8)]
-
-for h in hs:
-    h.remove()
-net.zero_grad()
-```
-
-- The order is last layer first, the reverse of the forward pass.
-- A layer's `grad_input` is the previous layer's `grad_output` (same shapes above).
-- The first layer has `grad_input` of `None`, because `x` does not require a gradient. PyTorch also prints a `UserWarning` about it.
-- These hooks do not give you the gradients of the weights. Read `layer.weight.grad` after `backward()`, or use a tensor hook on the weight.
-
-Return a tuple from the full backward hook to replace `grad_input`. Here the last layer sends zeros back, so the first layer gets no gradient at all:
-
-```python
-h = net[2].register_full_backward_hook(lambda module, grad_input, grad_output: (grad_input[0] * 0,))
-net(x).sum().backward()
-
-print(net[0].weight.grad.abs().sum())      # tensor(0.)
-print(net[2].weight.grad.abs().sum() > 0)  # tensor(True)   its own weights still get one
-
-h.remove()
-net.zero_grad()
-```
-
-### Tensor hooks
-
-These go on a tensor, not a module.
-
-- `register_hook` runs every time a gradient for the tensor is computed. It gets that one gradient.
-- `register_post_accumulate_grad_hook` runs after that gradient has been added into `.grad`. It gets the tensor itself, so `tensor.grad` is the running total.
-
-Two backward calls show the difference:
+Called **after** that gradient has been added into `.grad`. It gets the tensor itself, so `tensor.grad` is the accumulated total.
 
 ```python
 w = nn.Parameter(torch.tensor(1.0))
-h1 = w.register_hook(lambda grad: print("register_hook:", grad))
-h2 = w.register_post_accumulate_grad_hook(lambda p: print("post_accumulate:", p.grad))
 
-(w * 2).backward()
+
+def hook1(grad):
+    print("register_hook:", grad)
+
+
+def hook2(p):
+    print("post_accumulate:", p.grad)
+
+
+handle_1 = w.register_hook(hook1)
+handle_2 = w.register_post_accumulate_grad_hook(hook2)
+
+y1 = w * 2  # w gets a gradient of 2
+y1.backward()
 # register_hook: tensor(2.)
 # post_accumulate: tensor(2.)
 
-(w * 3).backward()
+y2 = w * 3  # w gets another 3, total 5
+y2.backward()
 # register_hook: tensor(3.)
-# post_accumulate: tensor(5.)     2 + 3, gradients add up until you zero them
+# post_accumulate: tensor(5.)
 
-h1.remove()
-h2.remove()
+handle_1.remove()
+handle_2.remove()
 ```
 
-**Gradient of a middle value.** Only leaf tensors (parameters, inputs) keep a `.grad`. A value computed from them does not, but `register_hook` can catch it:
+- Both hooks run on each backward pass. `register_hook` sees that pass's own gradient, `register_post_accumulate_grad_hook` sees the running total.
+- `y1` and `y2` are two separate graphs, so no `retain_graph=True` is needed here.
+- Use `register_post_accumulate_grad_hook` when you want the final value in `.grad`. Use `register_hook` to see or change each gradient before it is accumulated.
 
-```python
-a = torch.tensor(2.0, requires_grad=True)
-b = a * 3   # not a leaf, b.grad stays None
-c = b ** 2
-
-grads = {}
-h = b.register_hook(lambda g: grads.update(b=g))
-c.backward()
-
-print(grads["b"], a.grad)  # tensor(12.) tensor(36.)
-h.remove()
-```
-
-**Changing a gradient.** Return a new tensor and it is used for the rest of the backward pass:
+**Changing a gradient.** Return a new tensor from `register_hook` and it is used for the rest of the backward pass:
 
 ```python
 a = torch.tensor(2.0, requires_grad=True)
@@ -293,57 +345,197 @@ print(a.grad)  # tensor(18.)   half of 36
 h.remove()
 ```
 
+`b` is a middle value (not a leaf), so it has no `.grad`. A `register_hook` on it is also the way to read its gradient without `retain_grad()`.
+
+---
+
+### Module Hooks 🪝
+
+#### `register_forward_pre_hook`
+
+Called **before** the module's `forward`. You can inspect the input, or return a new tuple to replace it.
+
+```python
+torch.manual_seed(0)
+my_module = nn.Linear(2, 2)
+input_tensor = torch.tensor([[1.0, 2.0]])
+
+
+def hook_fn(module, args):
+    print("module:", type(module).__name__)
+    print("input:", args)
+
+
+handle = my_module.register_forward_pre_hook(hook_fn)
+output = my_module(input_tensor)
+# module: Linear
+# input: (tensor([[1., 2.]]),)
+handle.remove()  # remove the hook when done
+```
+
+The input is always a tuple, because a module can take several positional arguments.
+
+#### `register_forward_hook`
+
+Called **after** `forward`. You can inspect the output, or return a new value to replace it.
+
+```python
+def hook_fn(module, args, output):
+    print("module:", type(module).__name__)
+    print("input:", args)
+    print("output:", output)
+
+
+handle = my_module.register_forward_hook(hook_fn)
+output = my_module(input_tensor)
+# module: Linear
+# input: (tensor([[1., 2.]]),)
+# output: tensor([[ 0.4810, -1.4331]], grad_fn=<AddmmBackward0>)
+handle.remove()
+```
+
+The most common use is grabbing the output of a middle layer:
+
+```python
+net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+features = {}
+
+handle = net[1].register_forward_hook(lambda module, args, output: features.update(relu=output.detach()))
+net(torch.randn(3, 4))
+handle.remove()
+
+print(features["relu"].shape)  # torch.Size([3, 8])
+```
+
+By default the hook only sees positional inputs. Register with `with_kwargs=True` and it is called as `hook(module, args, kwargs, output)`.
+
+#### `register_full_backward_hook`
+
+Called during the backward pass, **after** the gradients for the module have been computed. In the words of the [backward pass](#why-we-compute-both-gradients) section:
+
+- `grad_output` is the incoming gradient: the loss w.r.t. the module's **output**.
+- `grad_input` is the input gradient: the loss w.r.t. the module's **input**. This is what goes to the layer before.
+
+```python
+input_tensor = torch.tensor([[1.0, 2.0]], requires_grad=True)
+
+
+def hook_fn(module, grad_input, grad_output):
+    print("module:", type(module).__name__)
+    print("grad_input:", grad_input)
+    print("grad_output:", grad_output)
+
+
+handle = my_module.register_full_backward_hook(hook_fn)
+output = my_module(input_tensor)
+output.sum().backward()
+# module: Linear
+# grad_input: (tensor([[-0.5873, -0.1411]]),)
+# grad_output: (tensor([[1., 1.]]),)
+handle.remove()
+```
+
+- Return a tuple to replace `grad_input`.
+- It does **not** give you the parameter gradients. Read `my_module.weight.grad` after `backward()`, or put a tensor hook on the weight.
+- If the input does not require a gradient (the first layer of a model), `grad_input` is `(None,)`.
+
+#### `register_full_backward_pre_hook`
+
+Called during the backward pass, **before** the module's gradients are computed. It only gets `grad_output`, and can return a new one for the module to use.
+
+```python
+def hook_fn(module, grad_output):
+    print("module:", type(module).__name__)
+    print("grad_output:", grad_output)
+
+
+handle = my_module.register_full_backward_pre_hook(hook_fn)
+output = my_module(input_tensor)
+output.sum().backward()
+# module: Linear
+# grad_output: (tensor([[1., 1.]]),)
+handle.remove()
+```
+
+With both hooks on one module, the pre hook runs first and the full hook sees what it returned:
+
+```python
+h1 = my_module.register_full_backward_pre_hook(lambda module, grad_output: (grad_output[0] * 10,))
+h2 = my_module.register_full_backward_hook(lambda module, grad_input, grad_output: print(grad_output))
+
+my_module(input_tensor).sum().backward()
+# (tensor([[10., 10.]]),)
+
+h1.remove()
+h2.remove()
+```
+
+---
+
 ### State dict hooks
 
-Two run around saving (`state_dict()`), two around loading (`load_state_dict()`).
+`register_state_dict_pre_hook` and `register_state_dict_post_hook` run before and after `state_dict()` builds the dict, which is what happens when you save.
 
 ```python
-def sd_pre(module, prefix, keep_vars):
-    print("pre :", type(module).__name__, repr(prefix), keep_vars)
+torch.manual_seed(0)
+my_module = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), nn.Linear(2, 1))
 
 
-def sd_post(module, state_dict, prefix, local_metadata):
-    print("post:", list(state_dict.keys()), repr(prefix), local_metadata)
+# runs before the state_dict is built, so there is no dict yet
+def pre_hook_fn(module, prefix, keep_vars):
+    print("pre  | module:", type(module).__name__, "| prefix:", repr(prefix), "| keep_vars:", keep_vars)
 
 
-h1 = net.register_state_dict_pre_hook(sd_pre)
-h2 = net.register_state_dict_post_hook(sd_post)
+# can modify the state_dict in place
+def post_hook_fn(module, state_dict, prefix, local_metadata):
+    print("post | keys:", list(state_dict.keys()), "| prefix:", repr(prefix), "| local_metadata:", local_metadata)
 
-torch.save(net.state_dict(), "net.pt")
-# pre : Sequential '' False
-# post: ['0.weight', '0.bias', '2.weight', '2.bias'] '' {'version': 1}
 
-h1.remove()
-h2.remove()
+pre_handle = my_module.register_state_dict_pre_hook(pre_hook_fn)
+post_handle = my_module.register_state_dict_post_hook(post_hook_fn)
+
+torch.save(my_module.state_dict(), "model_state.pth")
+# pre  | module: Sequential | prefix: '' | keep_vars: False
+# post | keys: ['0.weight', '0.bias', '2.weight', '2.bias'] | prefix: '' | local_metadata: {'version': 1}
+
+pre_handle.remove()
+post_handle.remove()
 ```
 
+`prefix` is the path of the module inside the model, like `"encoder."`. It is `''` for the top module.
+
+### Loading state dict hooks
+
+`register_load_state_dict_pre_hook` and `register_load_state_dict_post_hook` run before and after `load_state_dict()`.
+
 ```python
-def load_pre(module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs):
-    print("pre :", list(state_dict.keys()), repr(prefix), strict)
+def pre_hook_fn(module, state_dict, *args):
+    # full signature:
+    # hook(module, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs)
+    print("pre  | keys:", list(state_dict.keys()))
+    print("pre  | args:", args)
 
 
-def load_post(module, incompatible_keys):
-    print("post:", incompatible_keys)
+def post_hook_fn(module, incompatible_keys):
+    print("post | incompatible keys:", incompatible_keys)
 
 
-h1 = net.register_load_state_dict_pre_hook(load_pre)
-h2 = net.register_load_state_dict_post_hook(load_post)
+pre_handle = my_module.register_load_state_dict_pre_hook(pre_hook_fn)
+post_handle = my_module.register_load_state_dict_post_hook(post_hook_fn)
 
-net.load_state_dict(torch.load("net.pt"))
-# pre : ['0.weight', '0.bias', '2.weight', '2.bias'] '' True
-# post: <All keys matched successfully>
+my_module.load_state_dict(torch.load("model_state.pth"))
+# pre  | keys: ['0.weight', '0.bias', '2.weight', '2.bias']
+# pre  | args: ('', {'version': 1}, True, [], [], [])
+# post | incompatible keys: <All keys matched successfully>
 
-h1.remove()
-h2.remove()
+pre_handle.remove()
+post_handle.remove()
 ```
 
-- `prefix` is the path of the module inside the model, like `"encoder."`. It is `''` for the top module.
-- The post hook of `state_dict()` may edit the dict in place. The pre hook of `load_state_dict()` may edit the incoming dict in place.
-
-**Loading an old checkpoint after a rename.** This is the practical use. Say the first layer used to be called `first` and old checkpoints still have that name:
+The pre hook can edit the incoming dict in place. That makes it the place to fix old checkpoints, for example after a layer was renamed:
 
 ```python
-old = {k.replace("0.", "first."): v for k, v in torch.load("net.pt").items()}
+old = {k.replace("0.", "first."): v for k, v in torch.load("model_state.pth").items()}
 print(list(old.keys()))
 # ['first.weight', 'first.bias', '2.weight', '2.bias']
 
@@ -354,28 +546,11 @@ def rename(module, state_dict, prefix, *args):
             state_dict[key.replace("first.", "0.", 1)] = state_dict.pop(key)
 
 
-h = net.register_load_state_dict_pre_hook(rename)
-print(net.load_state_dict(old))
+handle = my_module.register_load_state_dict_pre_hook(rename)
+print(my_module.load_state_dict(old))
 # <All keys matched successfully>
-h.remove()
+handle.remove()
 ```
-
-### A hook on every module
-
-`register_module_forward_hook` adds one forward hook to all modules in the program, without naming them:
-
-```python
-from torch.nn.modules.module import register_module_forward_hook
-
-names = []
-h = register_module_forward_hook(lambda module, args, output: names.append(type(module).__name__))
-net(x)
-h.remove()
-
-print(names)  # ['Linear', 'ReLU', 'Linear', 'Sequential']
-```
-
-The same file has `register_module_forward_pre_hook`, `register_module_full_backward_hook` and `register_module_full_backward_pre_hook`. Use them for debugging only, and remove them right after.
 
 ---
 
@@ -384,6 +559,9 @@ The same file has `register_module_forward_pre_hook`, `register_module_full_back
 A hook stays until its handle is removed. Registering it again adds a second copy, it does not replace the first. This happens easily in a notebook cell you run several times, or inside a loop:
 
 ```python
+net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+x = torch.randn(3, 4)
+
 calls = []
 for _ in range(3):
     net[0].register_forward_hook(lambda module, args, output: calls.append(1))
@@ -398,7 +576,13 @@ The handles were thrown away, so there is nothing to call `remove()` on. The way
 net[0]._forward_hooks.clear()
 ```
 
-Keep every handle, or register with `with`.
+Keep every handle. Or register with `with`, which removes the hook at the end of the block:
+
+```python
+with net[0].register_forward_hook(lambda module, args, output: print("hi")):
+    net(x)  # hi
+net(x)      # prints nothing
+```
 
 ---
 
@@ -433,3 +617,4 @@ Store `output.detach()`. Add `.cpu()` when the model is on a GPU and you collect
 - **`register_post_accumulate_grad_hook` is for leaf tensors only.** On a computed value it raises `RuntimeError: post accumulate grad hooks cannot be registered on non-leaf tensors`. Use `register_hook` there.
 - **`copy.deepcopy(model)` copies the hooks too.** Removing the handle on the original does not remove the hook from the copy.
 - **Hooks are not saved.** They are not part of the `state_dict`. Register them again after you rebuild the model.
+- **`retain_graph=True` on every backward call.** It hides the "backward through the graph a second time" error but keeps every graph in memory. If you hit that error in a normal training loop, the real cause is usually a tensor from an earlier step being reused (a hidden state, a running loss). Detach that tensor instead.

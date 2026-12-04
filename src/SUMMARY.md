@@ -5,7 +5,7 @@
 - [Concepts](./01-concepts/intro.md)
    - [Module vs Parameter vs Buffer](./01-concepts/01-module-parameter-buffer.md)
    - [train vs eval vs no_grad vs inference_mode](./01-concepts/02-train-eval-no-grad-inference-mode.md)
-   - [Hooks](./01-concepts/03-hooks.md)
+   - [Hooks, Backward Pass & retain_graph](./01-concepts/03-hooks.md)
 - [Training Techniques](./02-training-techniques/intro.md)
    - [Mixed Precision (AMP)](./02-training-techniques/01-mixed-precision.md)
    - [Gradient Clipping](./02-training-techniques/02-gradient-clipping.md)
