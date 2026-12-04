@@ -53,7 +53,7 @@ Take a gradient with two elements:
 g = [3.0, 4.0]
 ```
 
-### Clip by norm, `max_norm=1.0`
+### Clip by norm, `(let's say), max_norm=1.0`
 
 1. Compute the L2 norm (the length of the vector):
 
@@ -74,6 +74,17 @@ Every element is multiplied by the **same** factor. The ratio between them is st
 The general rule, with \\( c \\) as `max_norm`:
 
 \\[ g \leftarrow g \cdot \min\left(1, \frac{c}{\lVert g \rVert}\right) \\]
+
+```python
+# sample implementation
+import numpy as np
+
+def gradient_clipping_algorithm(gradients: np.ndarray, max_norm: float) -> np.ndarray:
+    norm = np.linalg.norm(gradients)
+    if norm > max_norm:
+        gradients = gradients * (max_norm / norm)
+    return gradients
+```
 
 ### Clip by value, `clip_value=0.5`
 
