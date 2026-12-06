@@ -3,6 +3,7 @@
 - [Mixed Precision (AMP)](./01-mixed-precision.md): run the forward pass in 16-bit floats for speed and memory.
 - [Gradient Clipping](./02-gradient-clipping.md): cap the size of the gradient so one bad batch cannot wreck training.
 - [LR Schedulers](./03-lr-schedulers.md): change the learning rate during training, including `ReduceLROnPlateau`.
+- [Activation Checkpointing](./04-activation-checkpointing/intro.md): keep only each block's input and recompute its activations during backward, trading time for memory. Has its own subpages.
 
 ## Setup used by the snippets
 

@@ -11,3 +11,7 @@
    - [Mixed Precision (AMP)](./02-training-techniques/01-mixed-precision.md)
    - [Gradient Clipping](./02-training-techniques/02-gradient-clipping.md)
    - [LR Schedulers](./02-training-techniques/03-lr-schedulers.md)
+   - [Activation Checkpointing](./02-training-techniques/04-activation-checkpointing/intro.md)
+      - [How It Works](./02-training-techniques/04-activation-checkpointing/01-how-it-works.md)
+      - [API & Usage](./02-training-techniques/04-activation-checkpointing/02-api-and-usage.md)
+      - [Selective Checkpointing & Offload](./02-training-techniques/04-activation-checkpointing/03-selective-checkpointing-and-offload.md)
