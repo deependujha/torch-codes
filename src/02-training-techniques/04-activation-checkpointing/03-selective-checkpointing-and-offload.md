@@ -308,10 +308,6 @@ What to take from it:
 - **So they offloaded them.** Each layer's boundary activation is copied to CPU memory after the forward pass and copied back just before that layer is recomputed during backward. On GH200 the CPU-GPU link is 900 GB/s, which is what makes this cheap. A setting controls the share of layers that offload (they used 0.86), trading GPU memory against CPU memory.
 - They contributed the hooks for this to TorchTitan. They are saved-tensor hooks, the same mechanism as `save_on_cpu` above.
 
-### Poolside
-
-The [Laguna XS.2 / M.1 announcement](https://poolside.ai/blog/introducing-laguna-xs2-m1) and its technical companion, [A Deeper Dive](https://poolside.ai/blog/laguna-a-deeper-dive), describe large mixture-of-experts models (225B and 33B parameters) trained on an internal codebase they call Titan. Neither post says anything about activation checkpointing or recomputation (checked in December 2026), so there is nothing to take from them on this topic.
-
 ---
 
 ## Choosing a setup
