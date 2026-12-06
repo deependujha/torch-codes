@@ -15,3 +15,4 @@
       - [How It Works](./02-training-techniques/04-activation-checkpointing/01-how-it-works.md)
       - [API & Usage](./02-training-techniques/04-activation-checkpointing/02-api-and-usage.md)
       - [Selective Checkpointing & Offload](./02-training-techniques/04-activation-checkpointing/03-selective-checkpointing-and-offload.md)
+   - [Gradient Accumulation](./02-training-techniques/05-gradient-accumulation.md)

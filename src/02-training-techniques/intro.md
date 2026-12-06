@@ -4,6 +4,7 @@
 - [Gradient Clipping](./02-gradient-clipping.md): cap the size of the gradient so one bad batch cannot wreck training.
 - [LR Schedulers](./03-lr-schedulers.md): change the learning rate during training, including `ReduceLROnPlateau`.
 - [Activation Checkpointing](./04-activation-checkpointing/intro.md): keep only each block's input and recompute its activations during backward, trading time for memory. Has its own subpages.
+- [Gradient Accumulation](./05-gradient-accumulation.md): add up the gradients of several small batches before one optimizer step, to get the update of a large batch.
 
 ## Setup used by the snippets
 
