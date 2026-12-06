@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 356" width="780" height="356" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="356" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">init_device_mesh(device, (2, 2), mesh_dim_names=("dp", "tp"))</text>
+<text x="20" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">mesh.get_group("tp")</text>
+<text x="20" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">ranks that share a row: [0, 1] and [2, 3]</text>
+<text x="183.0" y="108" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">dim 1 (tp)</text>
+<text x="56" y="217.0" font-size="12" fill="#666666" text-anchor="middle" transform="rotate(-90 56 217.0)">dim 0 (dp)</text>
+<rect x="81" y="115" width="204" height="96" rx="12" fill="#257de0" fill-opacity="0.10" stroke="#257de0" stroke-width="1.8"/>
+<rect x="81" y="223" width="204" height="96" rx="12" fill="#257de0" fill-opacity="0.10" stroke="#257de0" stroke-width="1.8"/>
+<rect x="90" y="124" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="129.0" y="158" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 0</text>
+<text x="129.0" y="180" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(0, 0)</text>
+<rect x="198" y="124" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="237.0" y="158" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 1</text>
+<text x="237.0" y="180" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(0, 1)</text>
+<rect x="90" y="232" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="129.0" y="266" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 2</text>
+<text x="129.0" y="288" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(1, 0)</text>
+<rect x="198" y="232" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="237.0" y="266" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 3</text>
+<text x="237.0" y="288" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(1, 1)</text>
+<text x="410" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">mesh.get_group("dp")</text>
+<text x="410" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">ranks that share a column: [0, 2] and [1, 3]</text>
+<text x="573.0" y="108" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">dim 1 (tp)</text>
+<text x="446" y="217.0" font-size="12" fill="#666666" text-anchor="middle" transform="rotate(-90 446 217.0)">dim 0 (dp)</text>
+<rect x="471" y="115" width="96" height="204" rx="12" fill="#f47230" fill-opacity="0.10" stroke="#f47230" stroke-width="1.8"/>
+<rect x="579" y="115" width="96" height="204" rx="12" fill="#f47230" fill-opacity="0.10" stroke="#f47230" stroke-width="1.8"/>
+<rect x="480" y="124" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="519.0" y="158" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 0</text>
+<text x="519.0" y="180" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(0, 0)</text>
+<rect x="588" y="124" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="627.0" y="158" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 1</text>
+<text x="627.0" y="180" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(0, 1)</text>
+<rect x="480" y="232" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="519.0" y="266" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 2</text>
+<text x="519.0" y="288" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(1, 0)</text>
+<rect x="588" y="232" width="78" height="78" rx="8" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.3"/>
+<text x="627.0" y="266" font-size="14" fill="#191919" text-anchor="middle" font-weight="bold">rank 3</text>
+<text x="627.0" y="288" font-size="12" fill="#666666" text-anchor="middle" font-weight="normal">(1, 1)</text>
+<text x="20" y="340" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">The group of a dim holds the ranks you reach by moving along that dim. Each rank belongs to one group per dim.</text>
+</svg>

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 392" width="780" height="392" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="392" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">redistribute: changing the placement runs a collective</text>
+<rect x="20" y="52" width="160" height="44" rx="9" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.6"/>
+<text x="100" y="71" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Partial</text>
+<text x="100" y="87" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: a part of the sum</text>
+<rect x="400" y="52" width="160" height="44" rx="9" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.6"/>
+<text x="480" y="71" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Replicate</text>
+<text x="480" y="87" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: a full copy</text>
+<line x1="186" y1="74" x2="394" y2="74" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="222" y="62" width="136" height="24" rx="4" fill="#ffffff"/>
+<text x="290" y="79" font-size="13" fill="#191919" text-anchor="middle" font-weight="bold">all_reduce</text>
+<text x="576" y="79" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">sum the parts, all get the total</text>
+<rect x="20" y="114" width="160" height="44" rx="9" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.6"/>
+<text x="100" y="133" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Partial</text>
+<text x="100" y="149" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: a part of the sum</text>
+<rect x="400" y="114" width="160" height="44" rx="9" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.6"/>
+<text x="480" y="133" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Shard</text>
+<text x="480" y="149" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: one piece</text>
+<line x1="186" y1="136" x2="394" y2="136" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="222" y="124" width="136" height="24" rx="4" fill="#ffffff"/>
+<text x="290" y="141" font-size="13" fill="#191919" text-anchor="middle" font-weight="bold">reduce_scatter</text>
+<text x="576" y="141" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">sum the parts, keep one piece each</text>
+<rect x="20" y="176" width="160" height="44" rx="9" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.6"/>
+<text x="100" y="195" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Shard</text>
+<text x="100" y="211" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: one piece</text>
+<rect x="400" y="176" width="160" height="44" rx="9" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.6"/>
+<text x="480" y="195" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Replicate</text>
+<text x="480" y="211" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: a full copy</text>
+<line x1="186" y1="198" x2="394" y2="198" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="222" y="186" width="136" height="24" rx="4" fill="#ffffff"/>
+<text x="290" y="203" font-size="13" fill="#191919" text-anchor="middle" font-weight="bold">all_gather</text>
+<text x="576" y="203" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">collect all the pieces</text>
+<rect x="20" y="238" width="160" height="44" rx="9" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.6"/>
+<text x="100" y="257" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Shard</text>
+<text x="100" y="273" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: one piece</text>
+<rect x="400" y="238" width="160" height="44" rx="9" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.6"/>
+<text x="480" y="257" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Shard</text>
+<text x="480" y="273" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: one piece</text>
+<line x1="186" y1="260" x2="394" y2="260" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="222" y="248" width="136" height="24" rx="4" fill="#ffffff"/>
+<text x="290" y="265" font-size="13" fill="#191919" text-anchor="middle" font-weight="bold">all_to_all</text>
+<text x="576" y="265" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">re-cut along another tensor dim</text>
+<rect x="20" y="300" width="160" height="44" rx="9" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.6"/>
+<text x="100" y="319" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Replicate</text>
+<text x="100" y="335" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: a full copy</text>
+<rect x="400" y="300" width="160" height="44" rx="9" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.6"/>
+<text x="480" y="319" font-size="13.5" fill="#191919" text-anchor="middle" font-weight="bold">Shard</text>
+<text x="480" y="335" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">each rank: one piece</text>
+<line x1="186" y1="322" x2="394" y2="322" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="222" y="310" width="136" height="24" rx="4" fill="#ffffff"/>
+<text x="290" y="327" font-size="13" fill="#191919" text-anchor="middle" font-weight="bold">no communication</text>
+<text x="576" y="327" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">already complete: keep one piece</text>
+<text x="20" y="376" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">Partial normally appears as the result of an operation, such as a sum across the sharded dim.</text>
+</svg>

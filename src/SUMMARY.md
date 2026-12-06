@@ -16,3 +16,6 @@
       - [API & Usage](./02-training-techniques/04-activation-checkpointing/02-api-and-usage.md)
       - [Selective Checkpointing & Offload](./02-training-techniques/04-activation-checkpointing/03-selective-checkpointing-and-offload.md)
    - [Gradient Accumulation](./02-training-techniques/05-gradient-accumulation.md)
+- [Distributed Training](./03-distributed-training/intro.md)
+   - [Communication Primitives](./03-distributed-training/01-communication-primitives.md)
+   - [DeviceMesh & DTensor](./03-distributed-training/02-device-mesh-and-dtensor.md)
