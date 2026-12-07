@@ -1,0 +1,241 @@
+# Usage
+
+Turning a single-GPU training script into a DDP one, and the things around it: launching, batch size, saving, mixed precision.
+
+Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
+
+---
+
+## What changes
+
+| Single GPU | DDP |
+|---|---|
+| run `python train.py` | run `torchrun --nproc-per-node=4 train.py` |
+| | `dist.init_process_group(...)`, pick this rank's GPU |
+| `DataLoader(dataset, shuffle=True)` | `DataLoader(dataset, sampler=DistributedSampler(dataset))` |
+| | `sampler.set_epoch(epoch)` at the start of every epoch |
+| `model` | `ddp_model = DDP(model)` |
+| print, log, save | the same, but on **one rank only** |
+
+The training step itself (`zero_grad`, forward, `backward`, `step`) does not change.
+
+---
+
+## A complete script
+
+```python
+# train_ddp.py    run with:  torchrun --nproc-per-node=4 train_ddp.py
+import os
+import tempfile
+
+import torch
+import torch.distributed as dist
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data.distributed import DistributedSampler
+
+
+def main():
+    # 1. One process per GPU. torchrun starts them and sets RANK, LOCAL_RANK, WORLD_SIZE.
+    use_cuda = torch.cuda.is_available()
+    dist.init_process_group(backend="nccl" if use_cuda else "gloo")
+    rank = dist.get_rank()
+    if use_cuda:
+        torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
+    device = "cuda" if use_cuda else "cpu"
+
+    # 2. Data. Every rank builds the same dataset. The sampler gives each rank its own part of it.
+    torch.manual_seed(0)
+    X = torch.randn(8192, 20)
+    y = (X.sum(dim=1) > 0).long()
+    dataset = TensorDataset(X, y)
+    sampler = DistributedSampler(dataset, shuffle=True, drop_last=True)
+    loader = DataLoader(dataset, batch_size=64, sampler=sampler, drop_last=True)  # 64 per rank: 256 per step
+
+    # 3. Model. Build it, move it to this rank's device, then wrap it.
+    model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+    ddp_model = DDP(model)
+    optimizer = torch.optim.AdamW(ddp_model.parameters(), lr=1e-3)
+
+    ckpt_path = os.path.join(tempfile.gettempdir(), "ddp_checkpoint.pt")
+    for epoch in range(3):
+        sampler.set_epoch(epoch)  # a new shuffle every epoch
+        ddp_model.train()
+        loss_sum = torch.zeros(1, device=device)
+        count = torch.zeros(1, device=device)
+        for xb, yb in loader:
+            xb, yb = xb.to(device), yb.to(device)
+            optimizer.zero_grad()
+            loss = F.cross_entropy(ddp_model(xb), yb)
+            loss.backward()   # the gradients are averaged over the ranks in here
+            optimizer.step()  # every rank takes the same step
+            loss_sum += loss.detach() * len(yb)
+            count += len(yb)
+
+        # 4. A number over all ranks: add up the pieces, then divide.
+        dist.all_reduce(loss_sum)
+        dist.all_reduce(count)
+        if rank == 0:
+            print(f"[rank 0] epoch {epoch}: loss {(loss_sum / count).item():.4f} over {int(count.item())} samples in {len(loader)} steps")
+            # 5. Save once, from one rank, without the DDP wrapper.
+            torch.save({"model": ddp_model.module.state_dict(), "optimizer": optimizer.state_dict(), "epoch": epoch}, ckpt_path)
+
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+# [rank 0] epoch 0: loss 0.6338 over 8192 samples in 32 steps
+# [rank 0] epoch 1: loss 0.4600 over 8192 samples in 32 steps
+# [rank 0] epoch 2: loss 0.3109 over 8192 samples in 32 steps
+```
+
+1. **Process group.** `torchrun` starts N copies of the script. Each one joins the group and takes the GPU with its `LOCAL_RANK`.
+2. **Data.** Every rank builds the same dataset and its own `DataLoader`. The `DistributedSampler` makes rank `r` iterate over a different part of it. `batch_size=64` is **per rank**. More on the next page: [Data & Evaluation](./03-data-and-evaluation.md).
+3. **Model.** Move it to the device first, then wrap. The optimizer can be built from `ddp_model.parameters()` or `model.parameters()`: they are the same tensors.
+4. **Metrics.** `loss` is this rank's loss. For a number over all ranks, `all_reduce` the sum and the count, then divide. Do not average the per-rank averages unless every rank has the same number of samples.
+5. **Saving.** Once, on one rank. The weights are identical everywhere, so one copy is enough.
+
+The script runs unchanged with 1, 2 or 4 processes, on GPU or CPU.
+
+---
+
+## Launching
+
+```sh
+torchrun --nproc-per-node=4 train_ddp.py
+```
+
+`torchrun` starts the processes, sets `RANK`, `LOCAL_RANK` and `WORLD_SIZE` for each, and stops all of them if one fails. For several machines it takes `--nnodes` and a rendezvous address (see the [torchrun docs](https://docs.pytorch.org/docs/2.15/elastic/run.html); not run here).
+
+---
+
+## Batch size and learning rate
+
+- **`batch_size` in the `DataLoader` is per rank.** The optimizer sees a gradient from `batch_size x world_size` samples. Above: 64 x 4 = 256.
+- **Steps per epoch go down by `world_size`.** 8192 samples / 256 = 32 steps, not 128.
+- **Use the learning rate (and warmup, schedule length) of the effective batch size.** Moving a single-GPU recipe with batch 64 to 4 GPUs gives two choices:
+
+| Choice | Per-rank batch | Effective batch | Learning rate | Result |
+|---|---|---|---|---|
+| keep the recipe | 16 | 64 | unchanged | the same training, about 4x faster per epoch |
+| keep the per-rank batch | 64 | 256 | retune (usually higher) | a different recipe: 4x fewer, less noisy steps |
+
+A scheduler sized in steps (`OneCycleLR(total_steps=...)`) must use the new, smaller number of steps: `epochs * len(loader)` is already right, because `len(loader)` is per rank.
+
+---
+
+## Saving and loading
+
+```python
+import os
+import tempfile
+
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+ddp_model = DDP(model)
+
+if rank == 0:
+    show("ddp_model.state_dict()       ", list(ddp_model.state_dict())[:2])
+    show("ddp_model.module.state_dict()", list(ddp_model.module.state_dict())[:2])
+
+path = os.path.join(tempfile.gettempdir(), "ddp_demo.pt")
+if rank == 0:  # one writer
+    torch.save(ddp_model.module.state_dict(), path)
+dist.barrier()  # the others wait here until the file exists
+
+fresh = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+state = torch.load(path, map_location=device)  # onto THIS rank's device, not the one it was saved from
+fresh.load_state_dict(state)                   # into the plain model, before wrapping it
+resumed = DDP(fresh)
+show("loaded onto", next(resumed.parameters()).device)
+# [rank 0] ddp_model.state_dict()        ['module.0.weight', 'module.0.bias']
+# [rank 0] ddp_model.module.state_dict() ['0.weight', '0.bias']
+# [rank 0] loaded onto cuda:0
+# [rank 1] loaded onto cuda:1
+# [rank 2] loaded onto cuda:2
+# [rank 3] loaded onto cuda:3
+```
+
+- **Save `ddp_model.module.state_dict()`,** not `ddp_model.state_dict()`. The wrapper adds a `module.` prefix to every key, and a checkpoint with that prefix does not load into a plain model. (For a checkpoint that already has it: `torch.nn.modules.utils.consume_prefix_in_state_dict_if_present(state, "module.")`.)
+- **Save on one rank.** Four ranks writing the same file at the same time can corrupt it.
+- **`map_location=device` when loading.** A tensor saved from `cuda:0` loads back onto `cuda:0` by default, on every rank, and GPU 0 fills up.
+- **Load into the plain model, then wrap.** The constructor would overwrite the other ranks with rank 0's weights anyway, but the optimizer state is not synced by anyone: every rank must load it.
+- **`dist.barrier()`** when ranks read a file that another rank writes.
+
+---
+
+## With mixed precision and gradient clipping
+
+Nothing special. The [AMP loop](../../02-training-techniques/01-mixed-precision.md) with its [clipping](../../02-training-techniques/02-gradient-clipping.md#with-amp), around a DDP model:
+
+```python
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+torch.manual_seed(0)
+model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+ddp_model = DDP(model)
+optimizer = torch.optim.AdamW(ddp_model.parameters(), lr=1e-3)
+scaler = torch.amp.GradScaler(device)  # one scaler per rank
+
+torch.manual_seed(100 + rank)
+for step in range(20):
+    x = torch.randn(32, 20, device=device)
+    y = torch.randint(0, 2, (32,), device=device)
+    optimizer.zero_grad()
+    with torch.autocast(device_type=device, dtype=torch.float16):
+        loss = F.cross_entropy(ddp_model(x), y)
+    scaler.scale(loss).backward()
+    scaler.unscale_(optimizer)
+    torch.nn.utils.clip_grad_norm_(ddp_model.parameters(), max_norm=1.0)
+    scaler.step(optimizer)
+    scaler.update()
+
+checksum = sum(p.double().sum().item() for p in model.parameters())
+show(f"scale {scaler.get_scale():.0f} | sum of all weights {checksum:.6f}")
+# [rank 0] scale 65536 | sum of all weights -3.438019
+# [rank 1] scale 65536 | sum of all weights -3.438019
+# [rank 2] scale 65536 | sum of all weights -3.438019
+# [rank 3] scale 65536 | sum of all weights -3.438019
+```
+
+- **One `GradScaler` per rank**, and they stay in step: a scaler decides from the gradients, and the gradients are the same on every rank after `backward()`. The scale factor and the weights are identical on all four ranks above.
+- **Clipping needs no communication.** `clip_grad_norm_` runs on the averaged gradient, which every rank has.
+
+For gradient accumulation there is a DDP-specific tool, `no_sync()`: see [Gotchas & Tuning](./04-gotchas-and-tuning.md#gradient-accumulation).
+
+---
+
+## Reaching the model inside
+
+The wrapper only passes `forward` through. Anything else on your model is reached through `.module`:
+
+```python
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+
+class Net(nn.Linear):
+    def describe(self):
+        return f"Net with {self.in_features} inputs"
+
+
+ddp_model = DDP(Net(4, 2).to(device))
+
+if rank == 0:
+    try:
+        ddp_model.describe()
+    except AttributeError as e:
+        show("AttributeError:", e)
+    show(ddp_model.module.describe())
+# [rank 0] AttributeError: 'DistributedDataParallel' object has no attribute 'describe'
+# [rank 0] Net with 4 inputs
+```
+
+With `torch.compile`, wrap first and compile the wrapper: `torch.compile(DDP(model))` (from the DDP design note; not run here).

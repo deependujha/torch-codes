@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="300" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">FSDP1 wraps modules. FSDP2 leaves the module tree as it is</text>
+<text x="20" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">FSDP1: FSDP(model, auto_wrap_policy=...)</text>
+<rect x="20" y="80" width="300" height="30" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="30" y="99.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDP</text>
+<text x="312" y="99.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">flat parameter: embed + head</text>
+<rect x="46" y="118" width="274" height="30" rx="8" fill="#f3f3f3" fill-opacity="1" stroke="#9a9a9a" stroke-width="1.4"/>
+<text x="56" y="137.5" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">Net</text>
+<text x="312" y="137.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">model.module</text>
+<rect x="72" y="156" width="248" height="30" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="82" y="175.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDP</text>
+<text x="312" y="175.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">flat parameter: block 0</text>
+<rect x="98" y="194" width="222" height="30" rx="8" fill="#f3f3f3" fill-opacity="1" stroke="#9a9a9a" stroke-width="1.4"/>
+<text x="108" y="213.5" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">Block</text>
+<text x="312" y="213.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">.module</text>
+<rect x="72" y="232" width="248" height="30" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="82" y="251.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDP ... one per block</text>
+<text x="410" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">FSDP2: fully_shard(block), fully_shard(model)</text>
+<rect x="410" y="80" width="300" height="30" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="420" y="99.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDPNet (still a Net)</text>
+<text x="702" y="99.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">group: embed + head</text>
+<rect x="436" y="118" width="274" height="30" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="446" y="137.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDPBlock (still a Block)</text>
+<text x="702" y="137.5" font-size="10.5" fill="#666666" text-anchor="end" font-weight="normal">group: block 0</text>
+<rect x="436" y="156" width="274" height="30" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="446" y="175.5" font-size="12" fill="#191919" text-anchor="start" font-weight="bold">FSDPBlock ... one per block</text>
+<text x="20" y="282" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">FSDP1 puts a wrapper module around the model and around every block, so every path to a layer gains a .module step.</text>
+</svg>

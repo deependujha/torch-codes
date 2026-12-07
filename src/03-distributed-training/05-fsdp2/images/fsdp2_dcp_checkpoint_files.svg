@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 348" width="780" height="348" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="348" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">A DCP checkpoint: one file per rank, loadable by any number of ranks</text>
+<text x="40" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">saved by 4 ranks</text>
+<text x="40" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">fc1.weight (256, 64): 64 rows each</text>
+<text x="318" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">checkpoint/step_5/</text>
+<text x="318" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">each rank writes its own file</text>
+<text x="590" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">loaded by 2 ranks</text>
+<text x="590" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">128 rows each</text>
+<rect x="40" y="98" width="170" height="34" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="125.0" y="119.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 0: rows 0-63</text>
+<rect x="318" y="98" width="150" height="34" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="393.0" y="119.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">__0_0.distcp</text>
+<line x1="214" y1="115" x2="312" y2="115" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<rect x="40" y="144" width="170" height="34" rx="8" fill="#f47230" fill-opacity="0.16" stroke="#f47230" stroke-width="1.4"/>
+<text x="125.0" y="165.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 1: rows 64-127</text>
+<rect x="318" y="144" width="150" height="34" rx="8" fill="#f47230" fill-opacity="0.16" stroke="#f47230" stroke-width="1.4"/>
+<text x="393.0" y="165.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">__1_0.distcp</text>
+<line x1="214" y1="161" x2="312" y2="161" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<rect x="40" y="190" width="170" height="34" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="125.0" y="211.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 2: rows 128-191</text>
+<rect x="318" y="190" width="150" height="34" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="393.0" y="211.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">__2_0.distcp</text>
+<line x1="214" y1="207" x2="312" y2="207" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<rect x="40" y="236" width="170" height="34" rx="8" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.4"/>
+<text x="125.0" y="257.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 3: rows 192-255</text>
+<rect x="318" y="236" width="150" height="34" rx="8" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.4"/>
+<text x="393.0" y="257.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">__3_0.distcp</text>
+<line x1="214" y1="253" x2="312" y2="253" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<rect x="318" y="282" width="150" height="34" rx="8" fill="#f3f3f3" fill-opacity="1" stroke="#9a9a9a" stroke-width="1.4"/>
+<text x="393.0" y="303.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">.metadata</text>
+<text x="476" y="304" font-size="11.5" fill="#666666" text-anchor="start" font-weight="normal">what is where</text>
+<rect x="590" y="121" width="170" height="34" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="675.0" y="142.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 0: rows 0-127</text>
+<line x1="472" y1="115" x2="584" y2="138" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="472" y1="161" x2="584" y2="138" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<rect x="590" y="213" width="170" height="34" rx="8" fill="#f47230" fill-opacity="0.16" stroke="#f47230" stroke-width="1.4"/>
+<text x="675.0" y="234.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">rank 1: rows 128-255</text>
+<line x1="472" y1="207" x2="584" y2="230" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="472" y1="253" x2="584" y2="230" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<text x="20" y="334" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">The loading run asks for its own layout. DCP reads the pieces it needs from the files, whatever layout wrote them.</text>
+</svg>

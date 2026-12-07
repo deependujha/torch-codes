@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="300" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">Two stages per rank: where the 8 stages live</text>
+<text x="20" y="58" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">Loop</text>
+<text x="20" y="76" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">Interleaved 1F1B, Looped BFS, Interleaved Zero Bubble</text>
+<circle cx="36" cy="102" r="5" fill="#257de0"/>
+<text x="46" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 0</text>
+<rect x="26" y="118" width="70" height="36" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="61.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 0</text>
+<rect x="26" y="186" width="70" height="36" rx="8" fill="#257de0" fill-opacity="0.45" stroke="#257de0" stroke-width="1.4"/>
+<text x="61.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 4</text>
+<circle cx="120" cy="102" r="5" fill="#f47230"/>
+<text x="130" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 1</text>
+<rect x="110" y="118" width="70" height="36" rx="8" fill="#f47230" fill-opacity="0.16" stroke="#f47230" stroke-width="1.4"/>
+<text x="145.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 1</text>
+<rect x="110" y="186" width="70" height="36" rx="8" fill="#f47230" fill-opacity="0.45" stroke="#f47230" stroke-width="1.4"/>
+<text x="145.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 5</text>
+<circle cx="204" cy="102" r="5" fill="#00b894"/>
+<text x="214" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 2</text>
+<rect x="194" y="118" width="70" height="36" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="229.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 2</text>
+<rect x="194" y="186" width="70" height="36" rx="8" fill="#00b894" fill-opacity="0.45" stroke="#00b894" stroke-width="1.4"/>
+<text x="229.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 6</text>
+<circle cx="288" cy="102" r="5" fill="#f2a600"/>
+<text x="298" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 3</text>
+<rect x="278" y="118" width="70" height="36" rx="8" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.4"/>
+<text x="313.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 3</text>
+<rect x="278" y="186" width="70" height="36" rx="8" fill="#f2a600" fill-opacity="0.45" stroke="#f2a600" stroke-width="1.4"/>
+<text x="313.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 7</text>
+<line x1="97" y1="136.0" x2="108" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="181" y1="136.0" x2="192" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="265" y1="136.0" x2="276" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="97" y1="204.0" x2="108" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="181" y1="204.0" x2="192" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="265" y1="204.0" x2="276" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<path d="M313.0,155 L313.0,168 L61.0,168 L61.0,183" fill="none" stroke="#8a8a8a" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="313.0" y="240" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="bold">loss here</text>
+<text x="410" y="58" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">V</text>
+<text x="410" y="76" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">ZBV Zero Bubble, DualPipeV</text>
+<circle cx="426" cy="102" r="5" fill="#257de0"/>
+<text x="436" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 0</text>
+<rect x="416" y="118" width="70" height="36" rx="8" fill="#257de0" fill-opacity="0.16" stroke="#257de0" stroke-width="1.4"/>
+<text x="451.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 0</text>
+<rect x="416" y="186" width="70" height="36" rx="8" fill="#257de0" fill-opacity="0.45" stroke="#257de0" stroke-width="1.4"/>
+<text x="451.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 7</text>
+<circle cx="510" cy="102" r="5" fill="#f47230"/>
+<text x="520" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 1</text>
+<rect x="500" y="118" width="70" height="36" rx="8" fill="#f47230" fill-opacity="0.16" stroke="#f47230" stroke-width="1.4"/>
+<text x="535.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 1</text>
+<rect x="500" y="186" width="70" height="36" rx="8" fill="#f47230" fill-opacity="0.45" stroke="#f47230" stroke-width="1.4"/>
+<text x="535.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 6</text>
+<circle cx="594" cy="102" r="5" fill="#00b894"/>
+<text x="604" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 2</text>
+<rect x="584" y="118" width="70" height="36" rx="8" fill="#00b894" fill-opacity="0.16" stroke="#00b894" stroke-width="1.4"/>
+<text x="619.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 2</text>
+<rect x="584" y="186" width="70" height="36" rx="8" fill="#00b894" fill-opacity="0.45" stroke="#00b894" stroke-width="1.4"/>
+<text x="619.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 5</text>
+<circle cx="678" cy="102" r="5" fill="#f2a600"/>
+<text x="688" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="normal">rank 3</text>
+<rect x="668" y="118" width="70" height="36" rx="8" fill="#f2a600" fill-opacity="0.16" stroke="#f2a600" stroke-width="1.4"/>
+<text x="703.0" y="140.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 3</text>
+<rect x="668" y="186" width="70" height="36" rx="8" fill="#f2a600" fill-opacity="0.45" stroke="#f2a600" stroke-width="1.4"/>
+<text x="703.0" y="208.5" font-size="12" fill="#191919" text-anchor="middle" font-weight="bold">stage 4</text>
+<line x1="487" y1="136.0" x2="498" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="571" y1="136.0" x2="582" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="655" y1="136.0" x2="666" y2="136.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="703.0" y1="155" x2="703.0" y2="183" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="667" y1="204.0" x2="656" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="583" y1="204.0" x2="572" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="499" y1="204.0" x2="488" y2="204.0" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<text x="451.0" y="240" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="bold">loss here</text>
+<text x="20" y="262" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">Loop: a microbatch visits ranks 0, 1, 2, 3 and then the same ranks again. The last stage, and so the loss, is on rank 3.</text>
+<text x="20" y="281" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">V: it goes 0, 1, 2, 3 and comes back 3, 2, 1, 0. Stages 3 and 4 share a rank, so that hop needs no communication. The loss is on rank 0.</text>
+</svg>

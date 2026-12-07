@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="470" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">The same 4 tensors (26 numbers) on 4 ranks: FSDP1 and FSDP2 cut them differently</text>
+<text x="20" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">FSDP1: flatten, join end to end, cut into 4 equal pieces</text>
+<path d="M62.0,114 L62.0,108 L340.0,108 L340.0,114" fill="none" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="201.0" y="102" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="normal">0.weight (4, 3)</text>
+<path d="M344.0,114 L344.0,108 L434.0,108 L434.0,114" fill="none" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="389.0" y="102" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="normal">0.bias (4,)</text>
+<path d="M438.0,114 L438.0,108 L622.0,108 L622.0,114" fill="none" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="530.0" y="102" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="normal">1.weight (2, 4)</text>
+<path d="M626.0,114 L626.0,108 L669.0,108 L669.0,114" fill="none" stroke="#8a8a8a" stroke-width="1.3"/>
+<text x="647.5" y="102" font-size="11.5" fill="#191919" text-anchor="middle" font-weight="normal">1.bias</text>
+<rect x="61.0" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="71.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">0</text>
+<rect x="84.5" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="95.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">1</text>
+<rect x="108.0" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="118.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">2</text>
+<rect x="131.5" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="142.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">3</text>
+<rect x="155.0" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="165.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">4</text>
+<rect x="178.5" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="189.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">5</text>
+<rect x="202.0" y="122" width="21.5" height="30" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<text x="212.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">6</text>
+<rect x="225.5" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="236.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">7</text>
+<rect x="249.0" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="259.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">8</text>
+<rect x="272.5" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="283.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">9</text>
+<rect x="296.0" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="306.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">10</text>
+<rect x="319.5" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="330.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">11</text>
+<rect x="343.0" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="353.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">12</text>
+<rect x="366.5" y="122" width="21.5" height="30" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="377.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">13</text>
+<rect x="390.0" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="400.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">14</text>
+<rect x="413.5" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="424.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">15</text>
+<rect x="437.0" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="447.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">16</text>
+<rect x="460.5" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="471.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">17</text>
+<rect x="484.0" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="494.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">18</text>
+<rect x="507.5" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="518.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">19</text>
+<rect x="531.0" y="122" width="21.5" height="30" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<text x="541.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">20</text>
+<rect x="554.5" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="565.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">21</text>
+<rect x="578.0" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="588.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">22</text>
+<rect x="601.5" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="612.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">23</text>
+<rect x="625.0" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="635.75" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">24</text>
+<rect x="648.5" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="659.25" y="141.5" font-size="10.5" fill="#191919" text-anchor="middle" font-weight="normal">25</text>
+<rect x="672.0" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.15" stroke="#f2a600" stroke-width="1.1"/>
+<text x="682.75" y="141.5" font-size="8.5" fill="#191919" text-anchor="middle" font-weight="normal">pad</text>
+<rect x="695.5" y="122" width="21.5" height="30" rx="3" fill="#f2a600" fill-opacity="0.15" stroke="#f2a600" stroke-width="1.1"/>
+<text x="706.25" y="141.5" font-size="8.5" fill="#191919" text-anchor="middle" font-weight="normal">pad</text>
+<circle cx="118.25" cy="169" r="5" fill="#257de0"/>
+<text x="128.25" y="174" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 0</text>
+<circle cx="282.75" cy="169" r="5" fill="#f47230"/>
+<text x="292.75" y="174" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 1</text>
+<circle cx="447.25" cy="169" r="5" fill="#00b894"/>
+<text x="457.25" y="174" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 2</text>
+<circle cx="611.75" cy="169" r="5" fill="#f2a600"/>
+<text x="621.75" y="174" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 3</text>
+<text x="20" y="198" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">A rank's piece ignores the tensors' borders: rank 1 holds the end of 0.weight and the start of 0.bias.</text>
+<text x="20" y="252" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">FSDP2: every tensor on its own, cut along its first dim</text>
+<text x="60" y="284" font-size="11.5" fill="#191919" text-anchor="start" font-weight="normal">0.weight (4, 3): one row each</text>
+<rect x="60" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="90" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="120" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="60" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="90" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="120" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="60" y="346" width="28" height="22" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<rect x="90" y="346" width="28" height="22" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<rect x="120" y="346" width="28" height="22" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<rect x="60" y="370" width="28" height="22" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<rect x="90" y="370" width="28" height="22" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<rect x="120" y="370" width="28" height="22" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="250" y="284" font-size="11.5" fill="#191919" text-anchor="start" font-weight="normal">0.bias (4,): one number each</text>
+<rect x="250" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="250" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="250" y="346" width="28" height="22" rx="3" fill="#00b894" fill-opacity="0.55" stroke="#00b894" stroke-width="1.1"/>
+<rect x="250" y="370" width="28" height="22" rx="3" fill="#f2a600" fill-opacity="0.55" stroke="#f2a600" stroke-width="1.1"/>
+<text x="430" y="284" font-size="11.5" fill="#191919" text-anchor="start" font-weight="normal">1.weight (2, 4): ranks 0 and 1</text>
+<rect x="430" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="460" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="490" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="520" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="430" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="460" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="490" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<rect x="520" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<text x="640" y="284" font-size="11.5" fill="#191919" text-anchor="start" font-weight="normal">1.bias: ranks 0 and 1</text>
+<rect x="640" y="298" width="28" height="22" rx="3" fill="#257de0" fill-opacity="0.55" stroke="#257de0" stroke-width="1.1"/>
+<rect x="640" y="322" width="28" height="22" rx="3" fill="#f47230" fill-opacity="0.55" stroke="#f47230" stroke-width="1.1"/>
+<circle cx="66" cy="420" r="5" fill="#257de0"/>
+<text x="76" y="425" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 0</text>
+<circle cx="156" cy="420" r="5" fill="#f47230"/>
+<text x="166" y="425" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 1</text>
+<circle cx="246" cy="420" r="5" fill="#00b894"/>
+<text x="256" y="425" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 2</text>
+<circle cx="336" cy="420" r="5" fill="#f2a600"/>
+<text x="346" y="425" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">rank 3</text>
+<text x="20" y="454" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">A rank's piece is whole rows of each tensor. A tensor with fewer rows than ranks leaves some ranks with nothing of it.</text>
+</svg>

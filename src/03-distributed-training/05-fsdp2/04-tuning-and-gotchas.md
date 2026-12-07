@@ -1,0 +1,319 @@
+# Tuning & Gotchas
+
+The defaults free memory as aggressively as possible. Every knob on this page gives some of that memory back in exchange for less communication, or changes which ranks communicate.
+
+```python
+fully_shard(block, mesh=mesh, reshard_after_forward=False)  # keep the weights for backward: one all_gather less
+```
+
+Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Everything on this page also runs on 4 CPU processes with `gloo`.
+
+---
+
+## Setup for this page
+
+A helper that runs one training step and counts the collectives FSDP issues.
+
+```python
+def collectives_in_one_step(model):
+    """Run one training step and count the collectives FSDP issues on this rank."""
+    counts = {"all_gather": 0, "reduce_scatter": 0, "all_reduce": 0}
+    real = (dist.all_gather_single, dist.reduce_scatter_single, dist.all_reduce)
+
+    def counted(name, fn):
+        def wrapper(*args, **kwargs):
+            counts[name] += 1
+            return fn(*args, **kwargs)
+        return wrapper
+
+    dist.all_gather_single, dist.reduce_scatter_single, dist.all_reduce = [counted(n, f) for n, f in zip(counts, real)]
+    x, y = make_batch(0)
+    F.cross_entropy(model(x), y).backward()
+    dist.all_gather_single, dist.reduce_scatter_single, dist.all_reduce = real
+    return counts
+```
+
+---
+
+## Keep the weights between forward and backward
+
+By default a block's weights are freed after its forward and gathered again for its backward. `reshard_after_forward=False` keeps them.
+
+```python
+default = sharded_net()
+keep = sharded_net(reshard_after_forward=False)
+
+torch.manual_seed(0)
+one_group = Net().to(device)
+fully_shard(one_group, mesh=mesh)  # only the root: the whole model is a single group
+
+for name, model in [("default", default), ("reshard_after_forward=False", keep), ("root only", one_group)]:
+    counts = collectives_in_one_step(model)
+    if rank == 0:
+        show(f"{name:28s} {counts}")
+# [rank 0] default                      {'all_gather': 9, 'reduce_scatter': 5, 'all_reduce': 0}
+# [rank 0] reshard_after_forward=False  {'all_gather': 5, 'reduce_scatter': 5, 'all_reduce': 0}
+# [rank 0] root only                    {'all_gather': 1, 'reduce_scatter': 1, 'all_reduce': 0}
+```
+
+The model has 4 blocks and a root group, so 5 groups:
+
+| Setting | `all_gather`s per step | Extra memory |
+|---|---|---|
+| default | 9: all 5 groups in forward, the 4 blocks again in backward | one group at a time |
+| `reshard_after_forward=False` | 5: every group once | **all** weights are full between forward and backward |
+| root only | 1 | the whole model, weights and gradients, at once |
+
+What it does to memory and time on a larger model is in the [measured table](./01-how-it-works.md#measured-memory-against-ddp).
+
+| `reshard_after_forward` | Meaning |
+|---|---|
+| `True` | Free after forward, gather again in backward. The default for every group but the root. |
+| `False` | Keep until backward is done. The default for the root. |
+| an `int` | Free only partly: after forward, keep pieces over a smaller group of that many ranks, for example the GPUs of one machine. The backward gather then stays inside that group. It must divide the number of ranks, and be neither 1 nor all of them. |
+
+With 4 ranks and the value 2:
+
+```python
+model = sharded_net(reshard_after_forward=2)  # after forward, keep pieces over groups of 2 ranks
+
+
+def state():
+    w = model.blocks[0].fc1.weight
+    return f"{w.placements} on a {tuple(w.device_mesh.shape)} mesh, my piece {tuple(w.to_local().shape)}"
+
+
+x, y = make_batch(0)
+loss = F.cross_entropy(model(x), y)
+after_forward = state()
+loss.backward()
+after_backward = state()
+
+if rank == 0:
+    show("after forward: ", after_forward)
+    show("after backward:", after_backward)
+# [rank 0] after forward:  (Replicate(), Shard(dim=0)) on a (2, 2) mesh, my piece (128, 64)
+# [rank 0] after backward: (Shard(dim=0),) on a (4,) mesh, my piece (64, 64)
+```
+
+After forward each rank holds half of the weight instead of a quarter, laid out like [HSDP](#hsdp-replicate-and-shard): two groups of 2 ranks, each group holding the whole weight. The gather for backward then only has to happen inside a group of 2.
+
+It can be changed later with `module.set_reshard_after_forward(...)`, which is how [evaluation](./02-usage.md#evaluation-and-inference) keeps the weights.
+
+> [!TIP]
+> Use the default when memory is what you are short of. Use `False` for the groups that are cheap to keep and expensive to send, or for everything when the model fits comfortably and you only want FSDP's smaller optimizer and gradient memory.
+
+---
+
+## Choosing the groups
+
+One `fully_shard` call is one group, and a group is gathered as a whole ([Groups](./01-how-it-works.md#groups)).
+
+- **One group per block** is the standard choice. The peak is one block.
+- **Do not leave large modules to the root.** The root group is gathered when the forward starts and stays in memory until the end of backward. A large embedding or output layer in the root is held for the whole step. Give it its own `fully_shard` call before the root.
+- **`fully_shard([a, b])`** with a list makes one group out of several modules, when they are small and always used together.
+- **Only the root** means one group for the whole model: 1 `all_gather` per step, and no memory saved at the peak.
+
+---
+
+## Prefetching
+
+FSDP already starts gathering the next group while the current one computes. These two methods let a group start **more** gathers early, for more overlap at the cost of more memory held at once.
+
+```python
+model = sharded_net()
+blocks = list(model.blocks)
+
+for i, block in enumerate(blocks):
+    block.set_modules_to_forward_prefetch(blocks[i + 1:i + 3])          # while running block i, start gathering i+1 and i+2
+    block.set_modules_to_backward_prefetch(blocks[max(i - 2, 0):i][::-1])  # in backward: i-1 and i-2
+
+counts = collectives_in_one_step(model)
+if rank == 0:
+    show("one step:", counts)
+# [rank 0] one step: {'all_gather': 9, 'reduce_scatter': 5, 'all_reduce': 0}
+```
+
+The number of collectives is unchanged. Only their timing changes: with two groups prefetched, up to three groups can be gathered at the same moment. Whether that makes a step faster depends on the hardware. It was not measured for these notes.
+
+---
+
+## HSDP: replicate and shard
+
+On a **2D mesh**, `fully_shard` shards the weights along the **last** dim and replicates them along the first. This is hybrid sharded data parallel: several copies of the model, each copy sharded over a few GPUs.
+
+<img src="images/fsdp2_hsdp_mesh.svg" alt="A 2 by 2 mesh of ranks. Ranks 0 and 1 are copy 0 of the model and ranks 2 and 3 are copy 1. Within a copy, the first rank holds rows 0 to 127 of a weight and the second holds rows 128 to 255. Left: all_gather and reduce_scatter happen inside one copy, between ranks 0 and 1 and between ranks 2 and 3. Right: all_reduce happens between ranks that hold the same rows, 0 and 2, and 1 and 3." style="background: #fff; padding: 8px; border-radius: 6px;">
+
+*Image: own diagram.*
+
+```python
+# 2 replicas x 2 shards. The LAST mesh dim is the one parameters are sharded over.
+mesh_2d = init_device_mesh(device, (2, 2), mesh_dim_names=("dp_replicate", "dp_shard"))
+model = sharded_net(mesh=mesh_2d)
+w = model.blocks[0].fc1.weight
+
+show("coordinate", mesh_2d.get_coordinate(), "|", w.placements, "| my shard of fc1.weight:", tuple(w.to_local().shape))
+
+counts = collectives_in_one_step(model)
+model.zero_grad()
+model.set_requires_all_reduce(False)  # skip the step between the replicas
+counts_no_all_reduce = collectives_in_one_step(model)
+if rank == 0:
+    show("one step:", counts)
+    show("with set_requires_all_reduce(False):", counts_no_all_reduce)
+# [rank 0] coordinate (0, 0) | (Replicate(), Shard(dim=0)) | my shard of fc1.weight: (128, 64)
+# [rank 0] one step: {'all_gather': 9, 'reduce_scatter': 5, 'all_reduce': 5}
+# [rank 0] with set_requires_all_reduce(False): {'all_gather': 9, 'reduce_scatter': 5, 'all_reduce': 0}
+# [rank 1] coordinate (0, 1) | (Replicate(), Shard(dim=0)) | my shard of fc1.weight: (128, 64)
+# [rank 2] coordinate (1, 0) | (Replicate(), Shard(dim=0)) | my shard of fc1.weight: (128, 64)
+# [rank 3] coordinate (1, 1) | (Replicate(), Shard(dim=0)) | my shard of fc1.weight: (128, 64)
+```
+
+- **Placements are `(Replicate(), Shard(0))`**: one entry per mesh dim, as on the [DTensor page](../02-device-mesh-and-dtensor.md#on-a-2d-mesh). Each rank holds half of the weight, not a quarter.
+- **The `all_gather` and `reduce_scatter` run inside one copy**, over 2 ranks instead of 4.
+- **A third collective appears: an `all_reduce`** of the sharded gradients between the copies, so that all copies stay identical. That is the DDP step, applied to shards.
+- **`set_requires_all_reduce(False)`** skips it, for gradient accumulation where the copies only need to agree on the last micro-batch.
+
+Why use it: with many machines, shard over the GPUs **inside** a machine, where the links are fast, and replicate **across** machines. The large and frequent `all_gather`s then never leave a machine. Only the `all_reduce` of gradients, already cut down to shards, crosses the slow links. The price is memory: each rank stores `1 / (GPUs per machine)` of the model instead of `1 / (all GPUs)`.
+
+---
+
+## Other arguments
+
+```python
+from torch.distributed.tensor import Shard
+
+torch.manual_seed(0)
+a = nn.Linear(8, 4).to(device)
+fully_shard(a, mesh=mesh, ignored_params={a.bias})  # FSDP leaves the bias alone
+
+torch.manual_seed(0)
+b = nn.Linear(8, 4).to(device)
+fully_shard(b, mesh=mesh, shard_placement_fn=lambda p: Shard(1) if p.ndim == 2 else None)  # cut the weight by columns
+
+if rank == 0:
+    show("ignored bias is a DTensor:", isinstance(a.bias, DTensor), "| weight:", a.weight.placements)
+    show("weight", b.weight.placements, "local", tuple(b.weight.to_local().shape), "| bias", b.bias.placements)
+# [rank 0] ignored bias is a DTensor: False | weight: (Shard(dim=0),)
+# [rank 0] weight (Shard(dim=1),) local (4, 2) | bias (Shard(dim=0),)
+```
+
+| Argument | What it does |
+|---|---|
+| `ignored_params` | A set of parameters FSDP does not touch: not sharded, not moved, gradients not reduced. They stay ordinary tensors, and keeping them in sync across ranks is your job. |
+| `shard_placement_fn` | Called once per parameter. Return `Shard(dim)` to cut that parameter along another dim than 0. The size of that dim must be divisible by the number of ranks. |
+| `offload_policy=CPUOffloadPolicy()` | Keeps the shards, gradients and optimizer state in CPU memory and runs the optimizer step on CPU. GPU memory then holds only what is gathered. From the docstring, not run here. |
+| `dp_mesh_dims` | For a model whose parameters are already `DTensor`s on a larger mesh, as with [tensor parallelism](../06-tensor-parallelism/intro.md) plus FSDP: names the mesh dims FSDP should shard and replicate over. From the docstring, not run here. |
+
+---
+
+## Gotchas
+
+- **Create the optimizer after `fully_shard`.** `fully_shard` replaces the parameters. An optimizer made before holds the old ones. Nothing fails: the step runs and the model does not change.
+
+  ```python
+  torch.manual_seed(0)
+  model = Net().to(device)
+  optimizer = torch.optim.SGD(model.parameters(), lr=1.0)  # WRONG: created before fully_shard
+
+  for block in model.blocks:
+      fully_shard(block, mesh=mesh)
+  fully_shard(model, mesh=mesh)
+
+  before = model.blocks[0].fc1.weight.full_tensor().clone()
+  x, y = make_batch(0)
+  F.cross_entropy(model(x), y).backward()
+  optimizer.step()  # no error
+  changed_wrong = not torch.equal(before, model.blocks[0].fc1.weight.full_tensor())
+
+  optimizer = torch.optim.SGD(model.parameters(), lr=1.0)  # RIGHT: created after
+  optimizer.step()
+  changed_right = not torch.equal(before, model.blocks[0].fc1.weight.full_tensor())
+
+  if rank == 0:
+      show("optimizer made before fully_shard: weights changed =", changed_wrong, "| made after: weights changed =", changed_right)
+  # [rank 0] optimizer made before fully_shard: weights changed = False | made after: weights changed = True
+  ```
+
+- **Calling `fully_shard` only on the root** gives no memory saving at the peak. See [Choosing the groups](#choosing-the-groups).
+- **`copy.deepcopy` does not work**, so make an EMA copy or a reference copy **before** `fully_shard`, or build it from the state dict.
+
+  ```python
+  import copy
+
+  model = sharded_net()
+  try:
+      ema = copy.deepcopy(model)
+  except AssertionError as e:
+      if rank == 0:
+          show("AssertionError:", e)
+  # [rank 0] AssertionError: FSDP does not support deepcopy. Please use state dict for serialization.
+  ```
+
+- **Only `forward()` gathers the weights.** A model called through another method, such as `generate` or `encode`, runs with sharded weights and fails. Register the method:
+
+  ```python
+  from torch.distributed.fsdp import register_fsdp_forward_method
+
+
+  class Encoder(nn.Module):
+      def __init__(self):
+          super().__init__()
+          self.fc = nn.Linear(20, 8)
+
+      def forward(self, x):
+          return self.fc(x)
+
+      def encode(self, x):  # a second entry point that also uses the weights
+          return torch.tanh(self.fc(x))
+
+
+  torch.manual_seed(0)
+  encoder = Encoder().to(device)
+  fully_shard(encoder, mesh=mesh)
+  x, _ = make_batch(0)
+
+  try:
+      encoder.encode(x)  # FSDP only gathers the weights for forward()
+  except RuntimeError as e:
+      if rank == 0:
+          show("RuntimeError:", str(e).split(",")[0])
+
+  register_fsdp_forward_method(encoder, "encode")
+  out = encoder.encode(x)
+  if rank == 0:
+      show("after register_fsdp_forward_method:", tuple(out.shape))
+  # [rank 0] RuntimeError: aten.addmm.default got mixed torch.Tensor and DTensor
+  # [rank 0] after register_fsdp_forward_method: (32, 8)
+  ```
+
+- **A parameter with fewer rows than ranks leaves some ranks with an empty shard.** It works, but code that assumes every rank has data does not.
+
+  ```python
+  torch.manual_seed(0)
+  layer = nn.Linear(8, 2).to(device)  # the weight has 2 rows, and there are 4 ranks
+  fully_shard(layer, mesh=mesh)
+  show("my shard of the weight:", tuple(layer.weight.to_local().shape), "| of the bias:", tuple(layer.bias.to_local().shape))
+  # [rank 0] my shard of the weight: (1, 8) | of the bias: (1,)
+  # [rank 1] my shard of the weight: (1, 8) | of the bias: (1,)
+  # [rank 2] my shard of the weight: (0, 8) | of the bias: (0,)
+  # [rank 3] my shard of the weight: (0, 8) | of the bias: (0,)
+  ```
+
+- **`param.shape` is the full shape.** Use `param.to_local().shape` for what this rank stores.
+- **`unshard()` and `reshard()` are not recursive.** Call them on every `FSDPModule`. See [evaluation](./02-usage.md#evaluation-and-inference).
+- **The methods that communicate are collectives.** `model(x)`, `loss.backward()`, `full_tensor()`, `clip_grad_norm_`, `dcp.save`: every rank has to call them. One of them inside `if rank == 0:` hangs the run.
+- **Do not change weights between forward and backward.** The backward gather may still see the old values (from the docstring).
+- **After an exception inside forward or backward**, FSDP's bookkeeping for that step is left half done. Call `model.reset_iter_state()` on the root before the next step (from the docstring, not run here).
+- **Unsynced gradient accumulation keeps full-size gradients.** See [gradient accumulation](./02-usage.md#gradient-accumulation).
+- **Loading a checkpoint into a fresh optimizer can silently load nothing.** See [Checkpointing](./03-checkpointing.md#why-not-just-the-two-state-dicts).
+- **It does not reduce activation memory.** Every rank still runs its full batch through the full model. For that, use [mixed precision](../../02-training-techniques/01-mixed-precision.md) and [activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md).
+
+---
+
+## References
+
+- [`fully_shard` documentation (2.15)](https://docs.pytorch.org/docs/2.15/distributed.fsdp.fully_shard.html)
+- [`torch.distributed.checkpoint` documentation (2.15)](https://docs.pytorch.org/docs/2.15/distributed.checkpoint.html)
+- [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054)
+- [TorchTitan](https://github.com/pytorch/torchtitan): a full training codebase built on FSDP2

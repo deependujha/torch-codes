@@ -1,0 +1,20 @@
+# FSDP1 (`FullyShardedDataParallel`)
+
+The first implementation of fully sharded data parallel in PyTorch: a **wrapper class** around the model. The idea is the same as in [FSDP2](../05-fsdp2/intro.md): every GPU stores only its piece of the weights, gradients and optimizer state, and gathers a block's full weights just before the block runs. The mechanics differ. FSDP1 flattens the parameters of each wrapped module, joins them into one long 1D parameter, and cuts **that** into pieces.
+
+```python
+from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+from torch.distributed.fsdp.wrap import ModuleWrapPolicy
+
+model = FSDP(model, auto_wrap_policy=ModuleWrapPolicy({Block}))
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)  # after wrapping
+```
+
+> [!NOTE]
+> Write new code with [FSDP2](../05-fsdp2/intro.md). The PyTorch documentation tells FSDP1 users to "consider migrating to FSDP2". This topic is for reading and running code that still uses FSDP1, and for moving it over.
+
+Read [FSDP2: How It Works](../05-fsdp2/01-how-it-works.md) first. The reason for sharding and the life of one training step are explained there and not repeated here.
+
+- [How It Works](./01-how-it-works.md): the wrapper, the flat parameter, what a rank really stores, and the sharding strategies.
+- [Usage](./02-usage.md): wrapping policies, the training loop, gradient clipping, mixed precision, `no_sync`, state dicts and checkpoints.
+- [FSDP1 vs FSDP2](./03-fsdp1-vs-fsdp2.md): what changed, the argument-by-argument mapping, a checkpoint moved from one to the other, and measured numbers side by side.

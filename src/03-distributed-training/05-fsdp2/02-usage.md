@@ -1,0 +1,412 @@
+# Usage
+
+Three steps: build the model as usual, call `fully_shard` on each block and then on the root, and create the optimizer afterwards. The training loop does not change.
+
+```python
+for block in model.blocks:
+    fully_shard(block, mesh=mesh)
+fully_shard(model, mesh=mesh)
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+```
+
+Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Everything on this page also runs on 4 CPU processes with `gloo`.
+
+---
+
+## Setup for these pages
+
+A small model with blocks, a batch that is different on every rank, a 1D mesh, and a helper that builds the sharded model. The snippets on this page, the [checkpointing page](./03-checkpointing.md) and the [tuning page](./04-tuning-and-gotchas.md) continue from it.
+
+```python
+import torch.nn.functional as F
+from torch import nn
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.fsdp import FSDPModule, MixedPrecisionPolicy, fully_shard
+from torch.distributed.tensor import DTensor
+
+
+class Block(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.fc1 = nn.Linear(dim, 4 * dim)
+        self.fc2 = nn.Linear(4 * dim, dim)
+
+    def forward(self, x):
+        return x + self.fc2(F.gelu(self.fc1(self.norm(x))))
+
+
+class Net(nn.Module):
+    def __init__(self, dim=64, depth=4):
+        super().__init__()
+        self.embed = nn.Linear(20, dim)
+        self.blocks = nn.ModuleList(Block(dim) for _ in range(depth))
+        self.head = nn.Linear(dim, 4)
+
+    def forward(self, x):
+        x = self.embed(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.head(x)
+
+
+def make_batch(step, r=rank, batch_size=32):
+    """The batch of rank r at a given step: different on every rank and step, the same on every run."""
+    g = torch.Generator().manual_seed(1000 * step + r)
+    x = torch.randn(batch_size, 20, generator=g)
+    y = (x[:, 0] > 0).long() * 2 + (x[:, 1] > 0).long()  # 4 classes
+    return x.to(device), y.to(device)
+
+
+mesh = init_device_mesh(device, (world_size,))  # a 1D mesh: every parameter is shared by all ranks
+
+
+def sharded_net(seed=0, mesh=mesh, **fsdp_kwargs):
+    """A fresh Net with FSDP applied: each block is one group, the root takes what is left (embed, head)."""
+    torch.manual_seed(seed)  # the same initial weights on every rank
+    model = Net().to(device)
+    for block in model.blocks:
+        fully_shard(block, mesh=mesh, **fsdp_kwargs)
+    fully_shard(model, mesh=mesh, **fsdp_kwargs)
+    return model
+```
+
+- **`torch.manual_seed(0)` on every rank.** Each rank keeps its slice of the weights *it* initialized. With the same seed everywhere, the slices fit together into exactly the weights one process would have created.
+- **`.to(device)` before `fully_shard`** is the simple way. `fully_shard` also moves the parameters to the mesh's device itself.
+
+---
+
+## Apply it
+
+```python
+torch.manual_seed(0)  # the same initial weights on every rank
+model = Net().to(device)
+
+for block in model.blocks:     # 1. every block becomes its own group
+    fully_shard(block, mesh=mesh)
+fully_shard(model, mesh=mesh)  # 2. the root last: it takes the parameters no group has yet (embed, head)
+
+w = model.blocks[0].fc1.weight  # was a plain (256, 64) parameter
+if rank == 0:
+    show("model:", type(model).__name__, "| block:", type(model.blocks[0]).__name__,
+         "| is FSDPModule:", isinstance(model, FSDPModule), "| still a Net:", isinstance(model, Net))
+    show("fc1.weight:", type(w).__name__, w.placements, "| shape", tuple(w.shape))
+show("my shard of fc1.weight:", tuple(w.to_local().shape), "| of head.weight:", tuple(model.head.weight.to_local().shape))
+# [rank 0] model: FSDPNet | block: FSDPBlock | is FSDPModule: True | still a Net: True
+# [rank 0] fc1.weight: DTensor (Shard(dim=0),) | shape (256, 64)
+# [rank 0] my shard of fc1.weight: (64, 64) | of head.weight: (1, 64)
+# [rank 1] my shard of fc1.weight: (64, 64) | of head.weight: (1, 64)
+# [rank 2] my shard of fc1.weight: (64, 64) | of head.weight: (1, 64)
+# [rank 3] my shard of fc1.weight: (64, 64) | of head.weight: (1, 64)
+```
+
+- **`fully_shard` changes the module in place** and also returns it. The class becomes `FSDPNet`: a subclass of `FSDPModule` and of your `Net`, so `isinstance(model, Net)` still holds and your own methods still exist.
+- **Every parameter is now a `DTensor`** with `Shard(0)`. `.shape` is the shape of the whole weight. `.to_local()` is this rank's piece.
+- **The order of the calls matters.** A call takes every parameter of the module that is not in a group yet. Blocks first, root last. See [Groups](./01-how-it-works.md#groups).
+
+The arguments of `fully_shard`:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `module` | | The module to turn into one group. A list of modules makes one group out of all of them. |
+| `mesh` | a 1D mesh over all ranks | Where to shard. 1D: plain FSDP. 2D: [HSDP](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard). |
+| `reshard_after_forward` | `None`: `True`, but `False` for the root | Free the full weights after forward (and gather again in backward), or keep them. See [tuning](./04-tuning-and-gotchas.md#keep-the-weights-between-forward-and-backward). |
+| `mp_policy` | no casting | [Mixed precision](#mixed-precision). |
+| `offload_policy` | none | `CPUOffloadPolicy()` keeps the shards, gradients and optimizer state in CPU memory. |
+| `shard_placement_fn` | `None` | Shard a parameter on another dim than 0. See [other arguments](./04-tuning-and-gotchas.md#other-arguments). |
+| `ignored_params` | `None` | Parameters FSDP should leave alone. |
+| `dp_mesh_dims` | `None` | For a model whose parameters are already DTensors on a larger mesh (tensor parallelism plus FSDP). |
+
+---
+
+## What happens to a parameter during a step
+
+```python
+model = sharded_net()
+block = model.blocks[0]
+
+
+def kind(p):
+    return f"DTensor, local {tuple(p.to_local().shape)}" if isinstance(p, DTensor) else f"Tensor {tuple(p.shape)}"
+
+
+seen = {}
+hook = block.fc1.register_forward_hook(lambda module, args, out: seen.update(inside=kind(module.weight)))
+
+x, y = make_batch(0)
+before = kind(block.fc1.weight)
+loss = F.cross_entropy(model(x), y)
+after_forward = kind(block.fc1.weight), kind(model.head.weight)
+loss.backward()
+after_backward = kind(block.fc1.weight), kind(model.head.weight)
+hook.remove()
+
+if rank == 0:
+    show("block weight | before:", before)
+    show("block weight | inside its forward:", seen["inside"])
+    show("block weight | after forward:", after_forward[0], "| after backward:", after_backward[0])
+    show("root weight  | after forward:", after_forward[1], "| after backward:", after_backward[1])
+    show("gradient     |", kind(block.fc1.weight.grad))
+# [rank 0] block weight | before: DTensor, local (64, 64)
+# [rank 0] block weight | inside its forward: Tensor (256, 64)
+# [rank 0] block weight | after forward: DTensor, local (64, 64) | after backward: DTensor, local (64, 64)
+# [rank 0] root weight  | after forward: Tensor (4, 64) | after backward: DTensor, local (1, 64)
+# [rank 0] gradient     | DTensor, local (64, 64)
+```
+
+| Moment | Block parameter | Root parameter |
+|---|---|---|
+| between steps | `DTensor`, your shard | `DTensor`, your shard |
+| inside the module's `forward` | a normal `Tensor`, the full weight | a normal `Tensor`, the full weight |
+| after forward | `DTensor` again | **still the full weight** |
+| after backward | `DTensor` | `DTensor` |
+| its `.grad` | `DTensor`, your shard of the averaged gradient | the same |
+
+Your `forward` code never sees a `DTensor`: inside it the weights are ordinary tensors, which is why the model's code needs no changes. The input and the output of the model are ordinary tensors too.
+
+---
+
+## The training loop
+
+```python
+model = sharded_net()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)  # AFTER fully_shard: it must hold the sharded parameters
+
+for step in range(31):
+    x, y = make_batch(step)  # this rank's own batch
+    optimizer.zero_grad()
+    loss = F.cross_entropy(model(x), y)
+    loss.backward()   # the gradients arrive already averaged over the ranks
+    optimizer.step()  # every rank updates only its own shards
+    if step % 15 == 0:
+        show(f"step {step:2d}  loss {loss.item():.4f}")
+# [rank 0] step  0  loss 1.5447
+# [rank 0] step 15  loss 0.3031
+# [rank 0] step 30  loss 0.1522
+# [rank 1] step  0  loss 1.5612
+# [rank 1] step 15  loss 0.2926
+# [rank 1] step 30  loss 0.1156
+# [rank 2] step  0  loss 1.4981
+# [rank 2] step 15  loss 0.2971
+# [rank 2] step 30  loss 0.1305
+# [rank 3] step  0  loss 1.4404
+# [rank 3] step 15  loss 0.2241
+# [rank 3] step 30  loss 0.0852
+```
+
+- **The loop is the single-GPU loop.** All the communication happens inside `model(x)` and `loss.backward()`.
+- **Each rank prints a different loss**: it is the loss on that rank's own batch. The gradient is the average over the four.
+- **`optimizer.step()` is local.** The optimizer sees parameters and gradients that are `DTensor`s and updates this rank's shards. Its state (the AdamW moments) is sharded the same way.
+- **The effective batch size is `batch size x number of ranks`**, here 128, as in DDP.
+
+It gives the same result as one process training on the four batches together:
+
+```python
+model = sharded_net()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+torch.manual_seed(0)
+plain = Net().to(device)  # a normal model with the same initial weights, trained in this one process
+plain_optimizer = torch.optim.AdamW(plain.parameters(), lr=1e-3)
+
+for step in range(30):
+    x, y = make_batch(step)  # FSDP: this rank's batch of 32
+    optimizer.zero_grad()
+    F.cross_entropy(model(x), y).backward()
+    optimizer.step()
+
+    batches = [make_batch(step, r) for r in range(world_size)]  # one process: the 4 batches together, 128 samples
+    xs, ys = torch.cat([b[0] for b in batches]), torch.cat([b[1] for b in batches])
+    plain_optimizer.zero_grad()
+    F.cross_entropy(plain(xs), ys).backward()
+    plain_optimizer.step()
+
+diff = max((p.full_tensor() - q).abs().max().item() for p, q in zip(model.parameters(), plain.parameters()))
+show(f"largest weight difference after 30 steps: {diff:.1e}")
+# [rank 0] largest weight difference after 30 steps: 8.0e-06
+# [rank 1] largest weight difference after 30 steps: 8.0e-06
+# [rank 2] largest weight difference after 30 steps: 8.0e-06
+# [rank 3] largest weight difference after 30 steps: 8.0e-06
+```
+
+---
+
+## Gradient clipping
+
+Clipping needs the norm over **all** gradients of **all** ranks. Since the gradients are `DTensor`s, the normal function does that:
+
+```python
+model = sharded_net()
+x, y = make_batch(0)
+F.cross_entropy(model(x), y).backward()
+
+norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
+norm_after = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1e9)
+show(f"norm before clipping: {norm.item():.4f} | after: {norm_after.item():.4f} | returned as: {type(norm).__name__} {norm.placements}")
+# [rank 0] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
+# [rank 1] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
+# [rank 2] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
+# [rank 3] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
+```
+
+- Every rank gets the same number: it is the global norm, computed with a communication step.
+- The return value is a replicated `DTensor`, not a float. Use `.item()` to log it.
+
+---
+
+## Mixed precision
+
+`MixedPrecisionPolicy` casts the weights when they are gathered. The stored shards keep their original dtype.
+
+```python
+policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
+model = sharded_net(mp_policy=policy)
+block = model.blocks[0]
+
+seen = {}
+hook = block.fc1.register_forward_hook(
+    lambda module, args, out: seen.update(weight=module.weight.dtype, input=args[0].dtype, output=out.dtype))
+
+x, y = make_batch(0)
+logits = model(x)
+F.cross_entropy(logits.float(), y).backward()
+hook.remove()
+
+if rank == 0:
+    show("inside forward:", seen)
+    show("logits:", logits.dtype, "| stored shard:", block.fc1.weight.dtype, "| gradient shard:", block.fc1.weight.grad.dtype)
+# [rank 0] inside forward: {'weight': torch.bfloat16, 'input': torch.bfloat16, 'output': torch.bfloat16}
+# [rank 0] logits: torch.bfloat16 | stored shard: torch.float32 | gradient shard: torch.float32
+```
+
+| Field | Meaning |
+|---|---|
+| `param_dtype` | dtype of the gathered weights, so of the forward and backward computation. Also the dtype of the `all_gather`, which makes it half as large. Floating-point inputs of the module are cast to it. |
+| `reduce_dtype` | dtype in which gradients are reduced. `float32` here, to average in full precision. |
+| `output_dtype` | cast the module's output to this dtype. |
+| `cast_forward_inputs` | cast the inputs to `param_dtype` (default `True`). |
+
+- **No extra copy is needed.** The optimizer needs full-precision weights. FSDP has them anyway, as shards, so the low-precision weights only exist while a block is gathered.
+- **The loss.** The logits come out in `bfloat16`. Cast them with `.float()` before the loss, as with autocast.
+- **Different from autocast.** `torch.autocast` picks a dtype per operation. This casts at module boundaries: everything inside the module runs in `param_dtype`.
+
+> [!NOTE]
+> Changed in torch 2.15: with `reduce_dtype=None`, gradients used to be reduced in `param_dtype`. They are now reduced in the parameter's own dtype (`float32` for `float32` weights). Set `reduce_dtype` explicitly and the version does not matter. (From the `MixedPrecisionPolicy` docstring.)
+
+---
+
+## Gradient accumulation
+
+[Gradient accumulation](../../02-training-techniques/05-gradient-accumulation.md) works as usual. FSDP adds an optimization: skip the gradient communication for all micro-batches but the last one.
+
+```python
+model = sharded_net()
+accum_steps = 4
+
+for i in range(accum_steps):
+    last = i == accum_steps - 1
+    model.set_requires_gradient_sync(last)  # no reduce_scatter until the last micro-batch
+    x, y = make_batch(i)
+    (F.cross_entropy(model(x), y) / accum_steps).backward()
+    if rank == 0:
+        show(f"micro-batch {i}: sync={last}, sharded gradient ready: {model.blocks[0].fc1.weight.grad is not None}")
+
+# the reference: the same 4 micro-batches, syncing every time
+reference = sharded_net()
+for i in range(accum_steps):
+    x, y = make_batch(i)
+    (F.cross_entropy(reference(x), y) / accum_steps).backward()
+
+same = all(torch.allclose(p.grad.to_local(), q.grad.to_local(), atol=1e-6)
+           for p, q in zip(model.parameters(), reference.parameters()))
+show("same gradient as syncing every time:", same)
+# [rank 0] micro-batch 0: sync=False, sharded gradient ready: False
+# [rank 0] micro-batch 1: sync=False, sharded gradient ready: False
+# [rank 0] micro-batch 2: sync=False, sharded gradient ready: False
+# [rank 0] micro-batch 3: sync=True, sharded gradient ready: True
+# [rank 0] same gradient as syncing every time: True
+# [rank 1] same gradient as syncing every time: True
+# [rank 2] same gradient as syncing every time: True
+# [rank 3] same gradient as syncing every time: True
+```
+
+- **`set_requires_gradient_sync(False)`**: no `reduce_scatter` after backward. The gradient stays on each rank, unreduced, and is added to on the next micro-batch.
+- **On the last micro-batch**, turn it back on. One `reduce_scatter` then reduces the accumulated gradient.
+- **It costs memory.** The unreduced gradient is kept at **full size** on every rank, not as a shard (from the docstring). With a large model that can be the reason to not use it and just sync every time.
+
+---
+
+## Evaluation and inference
+
+`model(x)` under `torch.no_grad()` works with no changes. It still gathers every group on every call. For many evaluation batches, gather once and keep the weights:
+
+```python
+model = sharded_net()
+x, _ = make_batch(0)
+real_all_gather = dist.all_gather_single
+gathers = []
+
+
+def counting_all_gather(*args, **kwargs):
+    gathers.append(1)
+    return real_all_gather(*args, **kwargs)
+
+
+dist.all_gather_single = counting_all_gather
+model.eval()
+
+# 1. Nothing special: it works, and gathers every group on every forward
+with torch.no_grad():
+    out = model(x)
+default_gathers = len(gathers)
+
+# 2. Many eval batches: gather once and keep the full weights
+model.set_reshard_after_forward(False)  # recursive: for every FSDP module below
+with torch.no_grad():
+    model(x)                            # this forward gathers everything, and keeps it
+    gathers.clear()
+    out_kept = model(x)                 # this one needs no communication
+kept_gathers = len(gathers)
+all_full = all(not isinstance(p, DTensor) for p in model.parameters())
+
+# 3. Back to training: restore the defaults and give the memory back
+model.set_reshard_after_forward(True)                  # all FSDP modules ...
+model.set_reshard_after_forward(False, recurse=False)  # ... except the root, whose default is False
+for module in model.modules():
+    if isinstance(module, FSDPModule):
+        module.reshard()                               # not recursive: one call per FSDP module
+model.train()
+dist.all_gather_single = real_all_gather
+
+if rank == 0:
+    show("all_gathers per forward | default:", default_gathers, "| weights kept:", kept_gathers)
+    show("weights full while kept:", all_full, "| same output:", torch.allclose(out, out_kept),
+         "| sharded again:", all(isinstance(p, DTensor) for p in model.parameters()))
+# [rank 0] all_gathers per forward | default: 5 | weights kept: 0
+# [rank 0] weights full while kept: True | same output: True | sharded again: True
+```
+
+- **`set_reshard_after_forward(False)`** makes every forward keep what it gathered. The first forward gathers everything, later ones communicate nothing.
+- **This needs the memory of the full model on every GPU.** If that does not fit, stay with the default.
+- **`reshard()` and `unshard()` are not recursive.** They act on the groups of the module you call them on, so loop over `model.modules()`.
+
+---
+
+## `FSDPModule` methods
+
+After `fully_shard`, the module has these methods. The ones marked * were not run for these notes: their description is from the docstring.
+
+| Method | What it does |
+|---|---|
+| `unshard()` | Gather this module's groups now. Not recursive. |
+| `reshard()` | Free the gathered weights of this module's groups. Not recursive. |
+| `set_reshard_after_forward(bool, recurse=True)` | Change `reshard_after_forward` at runtime. |
+| `set_requires_gradient_sync(bool, recurse=True)` | Turn the gradient reduction on or off, for [gradient accumulation](#gradient-accumulation). |
+| `set_requires_all_reduce(bool, recurse=True)` | [HSDP](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard) only: turn the `all_reduce` between replicas on or off. |
+| `set_modules_to_forward_prefetch(modules)`, `set_modules_to_backward_prefetch(modules)` | Start gathering other groups early. See [prefetching](./04-tuning-and-gotchas.md#prefetching). |
+| `set_reshard_after_backward(bool, recurse=True)` * | Keep the gathered weights after backward too. Saves the next forward's `all_gather` during gradient accumulation, at the cost of memory. |
+| `set_unshard_in_backward(bool)` * | Skip the `all_gather` in backward for a group whose weights are not needed to compute gradients (an embedding, for example). |
+| `set_is_last_backward(bool)` * | For several `backward()` calls per step: tell FSDP which one is the last. |
+| `reset_iter_state()` * | Call on the root after an exception inside forward or backward, before running the next step. |
+
+Next: [Checkpointing](./03-checkpointing.md).
