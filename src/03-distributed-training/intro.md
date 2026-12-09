@@ -35,7 +35,7 @@ A distributed program is **the same script started N times**, once per GPU. Each
 torchrun --nproc-per-node=4 script.py
 ```
 
-Every snippet in this section is the middle of such a script (`work section`).
+Every snippet in this section is the middle of such a script: it goes in the `work` part of `distributed_main` below, where `rank`, `world_size`, `local_rank` and `device` are already defined.
 
 ```python
 import os
@@ -46,15 +46,17 @@ import torch.distributed as dist
 
 def show(device, rank, world_size, local_rank, *args):
     message = " ".join(map(str, args))
+    # one string, one write: otherwise the lines of different ranks get mixed up mid-line
     print(
-        f"[{device}: rank {rank}/{world_size} | local_rank {local_rank}] {message}\n", end="",
+        f"[{device}: rank {rank}/{world_size} | local_rank {local_rank}] {message}\n",
+        end="",
         flush=True,
     )
 
 
 def distributed_main(use_cuda: bool = True):
     if use_cuda and not torch.cuda.is_available():
-        raise RuntimeError("Cuda not available.")
+        raise RuntimeError("CUDA is not available.")
 
     # "nccl" -> gpu; "gloo" -> cpu
     dist.init_process_group(backend="nccl" if use_cuda else "gloo")
@@ -65,7 +67,7 @@ def distributed_main(use_cuda: bool = True):
     local_rank = int(os.environ["LOCAL_RANK"])
 
     if use_cuda:
-        torch.cuda.set_device(local_rank) # this line attempts to initialize CUDA
+        torch.cuda.set_device(local_rank)  # one GPU per process
         device = torch.device("cuda", local_rank)
     else:
         device = torch.device("cpu")
@@ -78,14 +80,31 @@ def distributed_main(use_cuda: bool = True):
     dist.destroy_process_group()
 
 
-
 if __name__ == "__main__":
-    distributed_main(use_cuda = False)
+    distributed_main(use_cuda=False)
+```
+
+With `use_cuda=False` (`gloo`, CPU), sorted by rank:
+
+```text
+[cpu: rank 0/4 | local_rank 0]
+[cpu: rank 1/4 | local_rank 1]
+[cpu: rank 2/4 | local_rank 2]
+[cpu: rank 3/4 | local_rank 3]
+```
+
+With `use_cuda=True` (`nccl`, 4 GPUs):
+
+```text
+[cuda:0: rank 0/4 | local_rank 0]
+[cuda:1: rank 1/4 | local_rank 1]
+[cuda:2: rank 2/4 | local_rank 2]
+[cuda:3: rank 3/4 | local_rank 3]
 ```
 
 - **`init_process_group`** connects the processes to each other. Nothing in `torch.distributed` works before it.
 - **Backend.** `nccl` is the one for GPUs. `gloo` works on CPU, so every snippet also runs on a laptop without a GPU.
-- **`show`** prefixes the rank. The lines of different ranks arrive in any order, and mixed into each other when a line is printed in several writes, so `show` builds one string and writes it once.
+- **`show`** prefixes the device and the rank. The lines of different ranks arrive in any order, and mixed into each other when a line is printed in several writes, so `show` builds one string and writes it once.
 
 > [!NOTE]
 > Every output in this section is from a real run with 4 processes, sorted by rank to make it readable. The two basics pages ran on CPU (`gloo`). The topic pages say at the top where their outputs came from, mostly 4 Tesla T4 GPUs (`nccl`). All with torch 2.15.
@@ -99,17 +118,3 @@ The environment variables `torchrun` sets for each process:
 | `RANK` | this process's number across all machines: `0 .. WORLD_SIZE - 1` |
 | `LOCAL_RANK` | its number on this machine: use it to pick the GPU |
 | `WORLD_SIZE` | total number of processes |
-
-```bash
-[cpu: rank 0/4 | local_rank 0] 
-[cpu: rank 2/4 | local_rank 2] 
-[cpu: rank 1/4 | local_rank 1] 
-[cpu: rank 3/4 | local_rank 3] 
-```
-
-```bash
-[cuda:3: rank 3/4 | local_rank 3] 
-[cuda:1: rank 1/4 | local_rank 1] 
-[cuda:0: rank 0/4 | local_rank 0] 
-[cuda:2: rank 2/4 | local_rank 2]
-```
