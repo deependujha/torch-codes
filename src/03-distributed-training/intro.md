@@ -35,7 +35,7 @@ A distributed program is **the same script started N times**, once per GPU. Each
 torchrun --nproc-per-node=4 script.py
 ```
 
-Every snippet in this section is the middle of such a script. Put this at the top:
+Every snippet in this section is the middle of such a script (`work section`).
 
 ```python
 import os
@@ -43,27 +43,44 @@ import os
 import torch
 import torch.distributed as dist
 
-use_cuda = torch.cuda.is_available()
-dist.init_process_group(backend="nccl" if use_cuda else "gloo")
 
-rank = dist.get_rank()              # this process: 0 .. world_size - 1
-world_size = dist.get_world_size()  # number of processes
-
-if use_cuda:
-    torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))  # one GPU per process
-device = "cuda" if use_cuda else "cpu"
+def show(device, rank, world_size, local_rank, *args):
+    message = " ".join(map(str, args))
+    print(
+        f"[{device}: rank {rank}/{world_size} | local_rank {local_rank}] {message}\n", end="",
+        flush=True,
+    )
 
 
-def show(*args):
-    # one string, one write: otherwise the lines of different ranks get mixed up mid-line
-    print(f"[rank {rank}] " + " ".join(str(a) for a in args) + "\n", end="", flush=True)
-```
+def distributed_main(use_cuda: bool = True):
+    if use_cuda and not torch.cuda.is_available():
+        raise RuntimeError("Cuda not available.")
 
-and this at the bottom:
+    # "nccl" -> gpu; "gloo" -> cpu
+    dist.init_process_group(backend="nccl" if use_cuda else "gloo")
 
-```python
-dist.barrier()                # wait until every rank got here
-dist.destroy_process_group()
+    # -------------------- setup --------------------
+    rank = dist.get_rank()              # this process: 0 .. world_size - 1
+    world_size = dist.get_world_size()  # number of processes
+    local_rank = int(os.environ["LOCAL_RANK"])
+
+    if use_cuda:
+        torch.cuda.set_device(local_rank) # this line attempts to initialize CUDA
+        device = torch.device("cuda", local_rank)
+    else:
+        device = torch.device("cpu")
+
+    # -------------------- work --------------------
+    show(device, rank, world_size, local_rank)
+
+    # -------------------- teardown --------------------
+    dist.barrier()                # wait until every rank got here
+    dist.destroy_process_group()
+
+
+
+if __name__ == "__main__":
+    distributed_main(use_cuda = False)
 ```
 
 - **`init_process_group`** connects the processes to each other. Nothing in `torch.distributed` works before it.
@@ -83,10 +100,16 @@ The environment variables `torchrun` sets for each process:
 | `LOCAL_RANK` | its number on this machine: use it to pick the GPU |
 | `WORLD_SIZE` | total number of processes |
 
-```python
-show(f"of {world_size}, device: {device}")
-# [rank 0] of 4, device: cpu
-# [rank 1] of 4, device: cpu
-# [rank 2] of 4, device: cpu
-# [rank 3] of 4, device: cpu
+```bash
+[cpu: rank 0/4 | local_rank 0] 
+[cpu: rank 2/4 | local_rank 2] 
+[cpu: rank 1/4 | local_rank 1] 
+[cpu: rank 3/4 | local_rank 3] 
+```
+
+```bash
+[cuda:3: rank 3/4 | local_rank 3] 
+[cuda:1: rank 1/4 | local_rank 1] 
+[cuda:0: rank 0/4 | local_rank 0] 
+[cuda:2: rank 2/4 | local_rank 2]
 ```
