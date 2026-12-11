@@ -1,6 +1,6 @@
 # Usage
 
-Turning a single-GPU training script into a DDP one, and the things around it: launching, batch size, saving, mixed precision, gradient accumulation.
+Turning a single-GPU training script into a DDP one, and the things around it: launching, batch size, saving, mixed precision, gradient accumulation, activation checkpointing.
 
 Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
@@ -375,6 +375,67 @@ show(f"10 batches, 3 optimizer steps, 3 syncs | sum of all weights {checksum:.6f
 - `no_sync()` saves **communication**, nothing else. It helps when sending the gradients is a large part of the step: a big model, slow links between the GPUs. See the [measurement](./04-gotchas-and-tuning.md#does-it-scale).
 - For a small model on fast links the gain is small. Plain accumulation, without `no_sync()`, is then just as good and simpler.
 - Every rank must use the same `accum_steps` and reach the sending backward at the same batch. Otherwise some ranks wait for a send that the others never do.
+
+---
+
+## With activation checkpointing
+
+[Activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md) goes inside the model's `forward`, so DDP does not see it. Wrap the model as usual:
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+```python
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.checkpoint import checkpoint
+
+
+class Net(nn.Module):
+    def __init__(self, use_checkpoint):
+        super().__init__()
+        self.use_checkpoint = use_checkpoint
+        self.stem = nn.Linear(20, 64)
+        self.blocks = nn.ModuleList(nn.Sequential(nn.Linear(64, 64), nn.ReLU()) for _ in range(4))
+        self.head = nn.Linear(64, 2)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for block in self.blocks:
+            if self.use_checkpoint and self.training:
+                x = checkpoint(block, x, use_reentrant=False)  # activations of the block are recomputed in backward
+            else:
+                x = block(x)
+        return self.head(x)
+
+
+torch.manual_seed(100 + rank)
+x = torch.randn(32, 20, device=device)
+y = torch.randint(0, 2, (32,), device=device)
+
+sums = {}
+for use_checkpoint in (False, True):
+    torch.manual_seed(0)
+    ddp_model = DDP(Net(use_checkpoint).to(device))  # nothing special in the DDP constructor
+    optimizer = torch.optim.SGD(ddp_model.parameters(), lr=0.1)
+    for _ in range(3):
+        optimizer.zero_grad()
+        F.cross_entropy(ddp_model(x), y).backward()
+        optimizer.step()
+    sums[use_checkpoint] = sum(p.double().sum().item() for p in ddp_model.parameters())
+
+show(f"sum of all weights after 3 steps | plain {sums[False]:.6f} | checkpointed {sums[True]:.6f}")
+# [rank 0] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
+# [rank 1] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
+# [rank 2] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
+# [rank 3] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
+```
+
+The same weights with and without checkpointing, on every rank: it changes the memory used, not the result.
+
+- **Use `use_reentrant=False`.** It works with DDP as it is. The old `use_reentrant=True` kind only works when there are no unused parameters and each layer is checkpointed once, unless you set [`static_graph=True`](./04-gotchas-and-tuning.md#static_graph).
+- **The saving is per rank.** Every rank holds a full copy of the model and runs its own forward and backward, so each one saves what a single GPU would.
+- **The gradients are sent as usual**, during backward. The recomputed forward of a block happens inside that backward and sends nothing.
 
 ---
 

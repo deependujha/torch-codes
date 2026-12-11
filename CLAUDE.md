@@ -13,13 +13,14 @@ An mdBook of reference notes for PyTorch and Lightning. Pages live in `src/` and
   4. Add the section to the table in `src/intro.md`.
   5. Run `mdbook build`.
 - **A topic that needs more than one page gets a parent page with subpages**, not sibling pages in the section, so later additions have a place to go (see `src/02-training-techniques/04-activation-checkpointing/`):
-  1. Create a folder `src/NN-section-name/MM-topic-name/` with an `intro.md` that is only a short overview and an index of the subpages.
-  2. Add the subpages inside it: `01-page-name.md`, `02-page-name.md`, ... Images go in that folder's own `images/`.
-  3. In `src/SUMMARY.md`, list the `intro.md` under the section and nest the subpages one level below it.
-  4. The section's `intro.md` and the table in `src/intro.md` link to the topic's `intro.md` only, not to each subpage.
-  5. Links to the rest of the book need one more `../` (for example `../intro.md#setup-used-by-the-snippets`).
+  1. Create a folder `src/NN-section-name/MM-topic-name/` with an `intro.md` that is only a short overview and an index of the subpages (see the next rule).
+  2. **The topic's `intro.md` is its quick index: what is covered, and where.** After the short overview, give one `## [Page title](./NN-page.md)` heading per subpage, and under it a list with a link to every `##` section of that page (and its `###` sections, nested), each with a few words on what is there when the title does not say it. Keep it in step with the pages: when a section is added, renamed, moved or removed, update the index in the same change (see `src/03-distributed-training/03-ddp/intro.md`).
+  3. Add the subpages inside it: `01-page-name.md`, `02-page-name.md`, ... Images go in that folder's own `images/`.
+  4. In `src/SUMMARY.md`, list the `intro.md` under the section and nest the subpages one level below it.
+  5. The section's `intro.md` and the table in `src/intro.md` link to the topic's `intro.md` only, not to each subpage.
+  6. Links to the rest of the book need one more `../` (for example `../intro.md#setup-used-by-the-snippets`).
 - **Distributed training section (`src/03-distributed-training/`).**
-  - Two basics pages come first (communication primitives, DeviceMesh & DTensor). Every method after that is a folder `NN-topic/` with an index-only `intro.md`, then `01-how-it-works.md`, `02-usage.md`, more subpages where the topic needs them, a last subpage with gotchas and practical advice, and its own `images/`.
+  - Two basics pages come first (communication primitives, DeviceMesh & DTensor). Every method after that is a folder `NN-topic/` with an index-only `intro.md` (the quick index described above), then `01-how-it-works.md`, `02-usage.md`, more subpages where the topic needs them, a last subpage with gotchas and practical advice, and its own `images/`.
   - Every snippet is the middle of a script run with `torchrun --nproc-per-node=4 script.py`. The shared top and bottom of that script (process group, `rank`, `world_size`, `device`, `show`) are in the section's `intro.md`. Do not repeat them in snippets.
   - A long example, such as a whole training script, is shown as a complete script that carries its own setup and runs as it is.
   - Run each snippet with 4 processes before adding it. It must also run on CPU (`gloo` backend), so pick the backend and device the way the setup does. If it truly needs a GPU (memory numbers, `SyncBatchNorm`), say so next to it.
