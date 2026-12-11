@@ -290,4 +290,4 @@ if rank == 0:
 # [rank 0] Net with 4 inputs
 ```
 
-With `torch.compile`, wrap first and compile the wrapper: `torch.compile(DDP(model))` (from the DDP design note; not run here).
+With `torch.compile`, wrap first and compile the wrapper: `torch.compile(DDP(model))`.
