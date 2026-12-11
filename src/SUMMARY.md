@@ -7,6 +7,7 @@
    - [train vs eval vs no_grad vs inference_mode](./01-concepts/02-train-eval-no-grad-inference-mode.md)
    - [Hooks, Backward Pass & retain_graph](./01-concepts/03-hooks.md)
    - [Core Autograd](./01-concepts/04-core-autograd.md)
+   - [Dataset & DataLoader](./01-concepts/05-dataset-and-dataloader.md)
 - [Training Techniques](./02-training-techniques/intro.md)
    - [Mixed Precision (AMP)](./02-training-techniques/01-mixed-precision.md)
    - [Gradient Clipping](./02-training-techniques/02-gradient-clipping.md)
