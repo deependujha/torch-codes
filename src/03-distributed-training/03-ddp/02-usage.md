@@ -1,6 +1,6 @@
 # Usage
 
-Turning a single-GPU training script into a DDP one, and the things around it: launching, batch size, saving, mixed precision.
+Turning a single-GPU training script into a DDP one, and the things around it: launching, batch size, saving, mixed precision, gradient accumulation.
 
 Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
@@ -210,9 +210,118 @@ show(f"scale {scaler.get_scale():.0f} | sum of all weights {checksum:.6f}")
 
 ---
 
-## With gradient accumulation too
+## Gradient accumulation
 
-The loop above, plus [`no_sync()`](./04-gotchas-and-tuning.md#gradient-accumulation): the batches of a group accumulate locally, and only the last one syncs. Everything that reads the gradient (unscale, clip, step) waits for that last batch.
+[Gradient accumulation](../../02-training-techniques/05-gradient-accumulation.md) is several `backward()` calls before one `optimizer.step()`. The gradients add up in `.grad`.
+
+It works under DDP with no changes. But DDP sends the gradients inside **every** `backward()`, and only the optimizer step needs them to be averaged. With `accum_steps = 4` that is 4 sends per step where 1 is enough:
+
+```text
+                    batch 1     batch 2     batch 3     batch 4
+plain               backward    backward    backward    backward    optimizer.step()
+                    + send      + send      + send      + send                         4 sends
+
+with no_sync()      backward    backward    backward    backward    optimizer.step()
+                    (local)     (local)     (local)     + send                         1 send
+```
+
+Both rows give the same gradient. Averaging over the ranks and adding up over the batches can be done in either order: each rank can first add up its own 4 gradients, and the ranks average the totals once.
+
+### `no_sync()`
+
+`ddp_model.no_sync()` is a `with` block. A forward and backward inside it send nothing: the gradient stays on the rank, in `.grad`, like in a single-GPU run. The first backward **outside** the block sends whatever is in `.grad` by then, which is everything accumulated, not only the last batch.
+
+Two batches, done both ways. Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+```python
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+torch.manual_seed(0)
+model = nn.Linear(3, 1).to(device)
+ddp_model = DDP(model)
+
+torch.manual_seed(100 + rank)  # every rank has its own two batches
+x1, y1 = torch.randn(8, 3, device=device), torch.randn(8, 1, device=device)
+x2, y2 = torch.randn(8, 3, device=device), torch.randn(8, 1, device=device)
+
+
+def grad():
+    return [round(v, 3) for v in model.weight.grad.tolist()[0]]
+
+
+# A. the plain way: both backwards send
+F.mse_loss(ddp_model(x1), y1).backward()
+F.mse_loss(ddp_model(x2), y2).backward()
+plain = grad()
+
+# B. with no_sync: only the second backward sends
+model.zero_grad()
+with ddp_model.no_sync():
+    F.mse_loss(ddp_model(x1), y1).backward()  # batch 1: nothing is sent
+after_1 = grad()
+F.mse_loss(ddp_model(x2), y2).backward()      # batch 2: sends .grad, which holds batch 1 + batch 2
+after_2 = grad()
+
+show("B after batch 1", after_1, "| B after batch 2", after_2, "| A", plain)
+# [rank 0] B after batch 1 [-1.522, 1.812, -1.399] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
+# [rank 1] B after batch 1 [0.392, 1.614, -1.253] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
+# [rank 2] B after batch 1 [0.78, 0.707, -0.02] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
+# [rank 3] B after batch 1 [0.31, 1.336, -0.473] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
+```
+
+- **After batch 1** every rank has a different gradient: its own, nothing was sent.
+- **After batch 2** every rank has the same gradient, and it is the one the plain way gives. One send instead of two.
+
+> [!WARNING]
+> **The forward pass must be inside the `with` block too.** DDP decides at forward time whether the coming backward will send. With only `backward()` inside the block, the gradients are still sent.
+
+### In a training loop
+
+The last batch of every group runs outside `no_sync()` and is followed by the optimizer step. The others run inside. As in single-GPU accumulation, every loss is divided by `accum_steps`.
+
+Output of this snippet: 4x Tesla T4 (`nccl`), torch 2.15.
+
+```python
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+torch.manual_seed(0)
+model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+ddp_model = DDP(model)
+optimizer = torch.optim.AdamW(ddp_model.parameters(), lr=1e-3)
+
+torch.manual_seed(100 + rank)
+batches = [(torch.randn(32, 20, device=device), torch.randint(0, 2, (32,), device=device)) for _ in range(8)]
+accum_steps = 4
+
+optimizer.zero_grad()
+for i, (x, y) in enumerate(batches):
+    if (i + 1) % accum_steps == 0:
+        (F.cross_entropy(ddp_model(x), y) / accum_steps).backward()  # the last one of the group: syncs
+        optimizer.step()
+        optimizer.zero_grad()
+    else:
+        with ddp_model.no_sync():
+            (F.cross_entropy(ddp_model(x), y) / accum_steps).backward()  # local only
+
+checksum = sum(p.double().sum().item() for p in model.parameters())
+show(f"8 batches, 2 optimizer steps, 2 syncs | sum of all weights {checksum:.6f}")
+# [rank 0] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
+# [rank 1] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
+# [rank 2] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
+# [rank 3] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
+```
+
+8 batches in groups of 4: 2 sends and 2 optimizer steps, and the weights are identical on every rank.
+
+### With mixed precision and clipping
+
+The same loop with the [AMP and clipping](#with-mixed-precision-and-gradient-clipping) from above. Everything that reads the gradient (unscale, clip, step) waits for the last batch of the group, because only then is the gradient the average over the ranks.
+
+This one also handles a number of batches that does not divide by `accum_steps`: 10 batches leave a group of 2 at the end, and it must send and step too.
 
 Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
@@ -258,9 +367,14 @@ show(f"10 batches, 3 optimizer steps, 3 syncs | sum of all weights {checksum:.6f
 ```
 
 - **`last`** is true on every 4th batch and on the final batch, so the leftover group (here batches 9 and 10) is not lost. Its loss is still divided by `accum_steps`: see [The leftover group](../../02-training-techniques/05-gradient-accumulation.md#the-leftover-group) for the other choice.
-- **`nullcontext()`** is a `with` block that does nothing: the last batch of a group runs outside `no_sync()`, and its `backward()` sends everything accumulated so far.
-- **Forward and backward are both inside the `with`.** DDP decides at forward time whether the coming backward will sync.
-- **Unscale and clip once per group**, after the sync. Before it, the gradient is only this rank's.
+- **`nullcontext()`** is a `with` block that does nothing. It lets one `with` line cover both cases: `no_sync()` for the local batches, nothing for the last one.
+- **Unscale and clip once per group**, after the send. Before it, the gradient is only this rank's.
+
+### When it is worth it
+
+- `no_sync()` saves **communication**, nothing else. It helps when sending the gradients is a large part of the step: a big model, slow links between the GPUs. See the [measurement](./04-gotchas-and-tuning.md#does-it-scale).
+- For a small model on fast links the gain is small. Plain accumulation, without `no_sync()`, is then just as good and simpler.
+- Every rank must use the same `accum_steps` and reach the sending backward at the same batch. Otherwise some ranks wait for a send that the others never do.
 
 ---
 

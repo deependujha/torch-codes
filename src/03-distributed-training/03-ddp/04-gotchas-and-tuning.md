@@ -93,86 +93,11 @@ A wide MLP, 75.6M parameters:
 What to do when the network is the bottleneck:
 
 - **More compute per sync.** A larger batch per rank makes each step do more work for the same bytes sent.
-- **Sync less often**: [gradient accumulation with `no_sync`](#gradient-accumulation).
+- **Send less often**: [gradient accumulation with `no_sync()`](./02-usage.md#gradient-accumulation).
 - **Faster links.** The time to send depends on how the GPUs are connected (NVLink between cards, InfiniBand between machines). These numbers are for 4 T4s in one machine. Measure on your own hardware.
 
 > [!TIP]
 > Always run this kind of 1-vs-N benchmark before a long job. "4 GPUs" is not automatically "4x faster".
-
----
-
-## Gradient accumulation
-
-Plain [gradient accumulation](../../02-training-techniques/05-gradient-accumulation.md) works under DDP, but it averages over the ranks on **every** backward, and only the last one before `optimizer.step()` is needed. `no_sync()` skips the others:
-
-```python
-import torch.nn.functional as F
-from torch import nn
-from torch.nn.parallel import DistributedDataParallel as DDP
-
-torch.manual_seed(0)
-model = nn.Linear(3, 1).to(device)
-ddp_model = DDP(model)
-
-torch.manual_seed(100 + rank)
-batches = [(torch.randn(8, 3, device=device), torch.randn(8, 1, device=device)) for _ in range(2)]
-fmt = lambda t: [round(v, 3) for v in t.flatten().tolist()]
-
-with ddp_model.no_sync():  # forward AND backward inside: no communication, the gradient stays local
-    x, y = batches[0]
-    (F.mse_loss(ddp_model(x), y) / 2).backward()
-local = fmt(model.weight.grad)
-
-x, y = batches[1]
-(F.mse_loss(ddp_model(x), y) / 2).backward()  # outside: this backward syncs everything accumulated so far
-
-show("inside no_sync", local, "-> after the last backward", fmt(model.weight.grad))
-# [rank 0] inside no_sync [0.375, 1.544, -0.35] -> after the last backward [0.293, 0.52, -1.352]
-# [rank 1] inside no_sync [0.501, 0.233, -0.69] -> after the last backward [0.293, 0.52, -1.352]
-# [rank 2] inside no_sync [-0.217, -0.298, -1.103] -> after the last backward [0.293, 0.52, -1.352]
-# [rank 3] inside no_sync [0.979, -0.029, -0.9] -> after the last backward [0.293, 0.52, -1.352]
-```
-
-Inside `no_sync` the gradients stayed local and different. The backward outside it sent everything that had accumulated.
-
-In a training loop, with `accum_steps = 4`:
-
-```python
-import torch.nn.functional as F
-from torch import nn
-from torch.nn.parallel import DistributedDataParallel as DDP
-
-torch.manual_seed(0)
-model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
-ddp_model = DDP(model)
-optimizer = torch.optim.AdamW(ddp_model.parameters(), lr=1e-3)
-
-torch.manual_seed(100 + rank)
-batches = [(torch.randn(32, 20, device=device), torch.randint(0, 2, (32,), device=device)) for _ in range(8)]
-accum_steps = 4
-
-optimizer.zero_grad()
-for i, (x, y) in enumerate(batches):
-    if (i + 1) % accum_steps == 0:
-        (F.cross_entropy(ddp_model(x), y) / accum_steps).backward()  # the last one of the group: syncs
-        optimizer.step()
-        optimizer.zero_grad()
-    else:
-        with ddp_model.no_sync():
-            (F.cross_entropy(ddp_model(x), y) / accum_steps).backward()  # local only
-
-checksum = sum(p.double().sum().item() for p in model.parameters())
-show(f"8 batches, 2 optimizer steps, 2 syncs | sum of all weights {checksum:.6f}")
-# [rank 0] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
-# [rank 1] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
-# [rank 2] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
-# [rank 3] 8 batches, 2 optimizer steps, 2 syncs | sum of all weights -2.958350
-```
-
-> [!WARNING]
-> **The forward pass must be inside the `with` block too.** DDP decides at forward time whether the coming backward will sync. With only `backward()` inside the block, the gradients are still sent.
-
-The 8 batches here split into full groups. When they do not, the last batch must sync and step too, and its group is short: see [The leftover group](../../02-training-techniques/05-gradient-accumulation.md#the-leftover-group), and [Usage](./02-usage.md#with-gradient-accumulation-too) for a loop that handles it.
 
 ---
 
