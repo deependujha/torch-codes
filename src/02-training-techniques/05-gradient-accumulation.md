@@ -96,6 +96,12 @@ Compared to a plain loop:
 - **Optimizer steps per epoch** = `ceil(len(train_loader) / accum_steps)`. Here: 28 batches, `accum_steps = 4`, 7 steps.
 - **To log the real loss**, undo the division: `loss.item() * accum_steps`.
 
+### The leftover group
+
+When the number of batches is not a multiple of `accum_steps`, the last group is short, and there is no standard for what to divide its loss by. Lightning always divides by `accum_steps`, as the loop above does, so that group's gradient is smaller. Hugging Face's `Trainer` divides by the group's real size (checked in the source of lightning 2.6 and transformers 5.27).
+
+Prefer the same `accum_steps` everywhere: it is simpler, and the difference is one optimizer step per epoch.
+
 ### With an LR scheduler
 
 A per-step scheduler counts **optimizer steps**, not batches. Step it together with the optimizer, and size it with the smaller number of steps.
@@ -206,7 +212,7 @@ for i, (x, y) in enumerate(train_loader):
 
 - **Forgetting to divide the loss.** The gradient is then `accum_steps` times too large. With SGD that is the same as multiplying the learning rate by `accum_steps`. With Adam or AdamW you may not notice: they normalize by the gradient's size, so the update barely changes. Measured for one update with `accum_steps = 4`: SGD's update was 4.0x larger, AdamW's 1.00005x. Divide anyway: clipping thresholds, logged gradient norms and weight decay balance all assume the right scale.
 - **`zero_grad()` every batch.** It throws away what was accumulated. It belongs right after `optimizer.step()`.
-- **Leftover gradients at the end of an epoch.** If the number of batches is not a multiple of `accum_steps`, flush on the last batch (as in [the loop](#the-loop)).
+- **Leftover gradients at the end of an epoch.** If the number of batches is not a multiple of `accum_steps`, flush on the last batch (as in [the loop](#the-loop)). That last group is short: for what to divide its loss by, see [The leftover group](#the-leftover-group).
 - **Stepping the scheduler every batch.** Step it with the optimizer. See [With an LR scheduler](#with-an-lr-scheduler).
 - **Keep the learning rate of the effective batch.** The optimizer sees a batch of `batch size x accum_steps`. Use the learning rate you would use for that batch, not the one for the small batch.
 - **Fewer updates per epoch.** With the same number of epochs the model gets `accum_steps` times fewer updates. That is the same trade as a larger batch.

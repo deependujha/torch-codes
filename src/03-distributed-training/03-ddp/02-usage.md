@@ -208,7 +208,59 @@ show(f"scale {scaler.get_scale():.0f} | sum of all weights {checksum:.6f}")
 - **One `GradScaler` per rank**, and they stay in step: a scaler decides from the gradients, and the gradients are the same on every rank after `backward()`. The scale factor and the weights are identical on all four ranks above.
 - **Clipping needs no communication.** `clip_grad_norm_` runs on the averaged gradient, which every rank has.
 
-For gradient accumulation there is a DDP-specific tool, `no_sync()`: see [Gotchas & Tuning](./04-gotchas-and-tuning.md#gradient-accumulation).
+---
+
+## With gradient accumulation too
+
+The loop above, plus [`no_sync()`](./04-gotchas-and-tuning.md#gradient-accumulation): the batches of a group accumulate locally, and only the last one syncs. Everything that reads the gradient (unscale, clip, step) waits for that last batch.
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+```python
+from contextlib import nullcontext
+
+import torch.nn.functional as F
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+torch.manual_seed(0)
+model = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2)).to(device)
+ddp_model = DDP(model)
+optimizer = torch.optim.AdamW(ddp_model.parameters(), lr=1e-3)
+scaler = torch.amp.GradScaler(device)
+
+torch.manual_seed(100 + rank)
+batches = [(torch.randn(32, 20, device=device), torch.randint(0, 2, (32,), device=device)) for _ in range(10)]
+accum_steps = 4
+
+optimizer.zero_grad()
+for i, (x, y) in enumerate(batches):
+    last = (i + 1) % accum_steps == 0 or (i + 1) == len(batches)  # last batch of its group
+
+    with nullcontext() if last else ddp_model.no_sync():  # only the last backward of a group syncs
+        with torch.autocast(device_type=device, dtype=torch.float16):
+            loss = F.cross_entropy(ddp_model(x), y) / accum_steps
+        scaler.scale(loss).backward()
+
+    if last:  # the gradients are now the average over the ranks
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(ddp_model.parameters(), max_norm=1.0)
+        scaler.step(optimizer)
+        scaler.update()
+        optimizer.zero_grad()
+
+checksum = sum(p.double().sum().item() for p in model.parameters())
+show(f"10 batches, 3 optimizer steps, 3 syncs | sum of all weights {checksum:.6f}")
+# [rank 0] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
+# [rank 1] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
+# [rank 2] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
+# [rank 3] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
+```
+
+- **`last`** is true on every 4th batch and on the final batch, so the leftover group (here batches 9 and 10) is not lost. Its loss is still divided by `accum_steps`: see [The leftover group](../../02-training-techniques/05-gradient-accumulation.md#the-leftover-group) for the other choice.
+- **`nullcontext()`** is a `with` block that does nothing: the last batch of a group runs outside `no_sync()`, and its `backward()` sends everything accumulated so far.
+- **Forward and backward are both inside the `with`.** DDP decides at forward time whether the coming backward will sync.
+- **Unscale and clip once per group**, after the sync. Before it, the gradient is only this rank's.
 
 ---
 

@@ -172,6 +172,8 @@ show(f"8 batches, 2 optimizer steps, 2 syncs | sum of all weights {checksum:.6f}
 > [!WARNING]
 > **The forward pass must be inside the `with` block too.** DDP decides at forward time whether the coming backward will sync. With only `backward()` inside the block, the gradients are still sent.
 
+The 8 batches here split into full groups. When they do not, the last batch must sync and step too, and its group is short: see [The leftover group](../../02-training-techniques/05-gradient-accumulation.md#the-leftover-group), and [Usage](./02-usage.md#with-gradient-accumulation-too) for a loop that handles it.
+
 ---
 
 ## BatchNorm
