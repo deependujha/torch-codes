@@ -2,7 +2,7 @@
 
 When DDP gives a speedup and when it does not, the tools for the common special cases, and the list of things that go wrong.
 
-Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
+Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. One snippet ran on CPU instead and says so.
 
 ---
 
@@ -103,7 +103,41 @@ What to do when the network is the bottleneck:
 
 ## BatchNorm
 
-Under DDP a plain `BatchNorm` layer normalises with the statistics of the **local** batch, and its running statistics end up being rank 0's (shown in [How It Works](./01-how-it-works.md#buffers-are-different)). `SyncBatchNorm` computes the statistics over the batches of **all** ranks:
+BatchNorm does two things that other layers do not, and DDP changes both:
+
+1. **In train mode it normalises with the mean and variance of the batch.** Under DDP "the batch" is only this rank's batch.
+2. **It keeps running statistics for eval mode.** They are buffers, not gradients, so DDP does not average them. It copies rank 0's to every rank at the start of every forward.
+
+With 4 ranks and 16 samples per rank:
+
+| | One GPU, batch 64 | DDP, plain BatchNorm | DDP, `SyncBatchNorm` |
+|---|---|---|---|
+| A train forward normalises with the statistics of | all 64 samples | this rank's 16 | all 64 |
+| The running statistics come from | all 64 | rank 0's 16 only | all 64 |
+| Communication added | | a small copy per forward | every forward and backward of every such layer |
+
+### Plain BatchNorm, step by step
+
+```text
+one training step, on every rank
+
+1. DDP copies rank 0's running statistics to every rank          all ranks equal
+2. forward: BatchNorm normalises with this rank's batch,
+            and updates the running statistics from it           all ranks different again
+3. backward, optimizer step
+
+next step, 1. again: what ranks 1, 2 and 3 added in step 2 is overwritten by rank 0's
+```
+
+So only rank 0's batches ever reach the running statistics that survive. This is measured in [How It Works](./01-how-it-works.md#buffers-are-different).
+
+- **Usually this is fine.** With shuffled data and a large batch per GPU, rank 0's batches are a random quarter of the data, and 16 or more samples give good statistics.
+- **It hurts when the batch per GPU is small** (detection, segmentation, video: 2 to 4 samples per GPU). The statistics of 2 samples are very noisy.
+- Models with LayerNorm or GroupNorm have neither problem: those do not look across the batch and have no running statistics.
+
+### `SyncBatchNorm`
+
+It computes the batch statistics over the batches of **all** ranks, by communicating inside the forward:
 
 ```python
 from torch import nn
@@ -125,18 +159,26 @@ show(type(model[1]).__name__, f"running_mean after one forward {model[1].running
 # [rank 3] SyncBatchNorm running_mean after one forward -0.0600
 ```
 
-Every rank now has the same running mean, computed from all 64 samples.
+Every rank has the same running mean, computed from all 64 samples.
 
 - Convert **before** wrapping in DDP. `convert_sync_batchnorm` replaces every BatchNorm layer in the model.
 - It needs a GPU. On CPU the DDP constructor raises `ValueError: SyncBatchNorm layers only work with GPU modules`.
-- It adds communication to every forward and backward of every such layer. Use it when the batch per GPU is small (detection, segmentation, video). With a large batch per GPU, plain BatchNorm is fine.
-- Models with LayerNorm or GroupNorm have no such problem: those do not look across the batch.
+- It adds communication to every forward and backward of every such layer. Use it when the batch per GPU is small. With a large batch per GPU, plain BatchNorm is fine.
+
+### During evaluation
+
+In eval mode BatchNorm uses the running statistics and no longer changes them. How you call the model still matters:
+
+- **`ddp_model(x)` keeps copying rank 0's running statistics** to every rank before every forward, in eval mode and under `no_grad` too. The values no longer change, so the copy is wasted, but it is tiny next to the gradients sent in training.
+- **`ddp_model.module(x)` sends nothing**, but then every rank uses its own statistics, and they differ a little. The last training forward updated them on every rank (step 2 in the trace above), and no later forward copied rank 0's over them. `eval()` freezes the statistics. It does not make them equal.
+
+So: evaluate with `ddp_model(x)` by default. For a small validation set, running it on rank 0 alone with `ddp_model.module(x)` is exact and simple. With `SyncBatchNorm` the statistics are already the same on every rank, and it sends nothing in eval mode.
 
 ---
 
 ## Unused parameters
 
-DDP waits for the gradient of **every** parameter before it finishes a step. A parameter that takes no part in the loss never gets one:
+DDP waits for the gradient of **every** parameter before it finishes a step. A parameter that takes no part in the loss never gets one, so the step never finishes:
 
 ```python
 from torch import nn
@@ -175,13 +217,114 @@ if rank == 0:
 
 The error only appears at the **second** forward, when DDP notices that the previous step never completed.
 
-| Fix | Cost |
-|---|---|
-| Remove the parameter, or make it part of the loss | none. The best fix when the parameter is simply dead |
-| `find_unused_parameters=True` | DDP walks the autograd graph after every forward to see what was used. Slower |
-| `static_graph=True` | for models where the set of used parameters never changes. DDP works it out once (from the docstring, not run here) |
+There are three fixes:
+
+| Fix | What DDP does | Cost |
+|---|---|---|
+| Remove the parameter, or make it part of the loss | nothing special | none. The best fix when the parameter is simply dead |
+| `find_unused_parameters=True` | after **every** forward, walks the autograd graph from the output to see which parameters are in it | slower, on every step |
+| [`static_graph=True`](#static_graph) | works out which parameters are used **once**, at the first step, and reuses the answer | none after the first step, but you make a promise |
 
 Which parameters are unused must be the same on every rank. A model that takes a different branch on different ranks sends different sets of gradients, and the ranks hang or fail.
+
+---
+
+## `static_graph`
+
+`DDP(model, static_graph=True)` is a **promise** from you to DDP that the training graph is the same at every step. From the docstring, that means two things:
+
+1. The set of used and unused parameters never changes.
+2. How the graph is trained never changes: no control flow that depends on the step.
+
+Most models keep this promise: a normal forward, the same layers every step. Models that break it use different parameters on different steps: layer drop / stochastic depth that skips whole layers, a multi-task model that trains one head per step, or a branch that depends on the input.
+
+### What it gives
+
+With the promise, DDP does not need to search the graph every step, so unused parameters cost nothing. Continuing the [snippet above](#unused-parameters):
+
+```python
+ddp_model = DDP(TwoHeads().to(device), static_graph=True)  # no find_unused_parameters
+for _ in range(3):
+    ddp_model(x).sum().backward()
+if rank == 0:
+    show("static_graph=True: 3 steps ok, head_b.weight.grad is", ddp_model.module.head_b.weight.grad)
+
+
+class Switching(TwoHeads):  # breaks the promise: head_a on odd steps, head_b on even steps
+    step = 0
+
+    def forward(self, x):
+        self.step += 1
+        head = self.head_a if self.step % 2 else self.head_b
+        return head(self.body(x))
+
+
+ddp_model = DDP(Switching().to(device), static_graph=True)
+try:
+    for _ in range(2):
+        ddp_model(x).sum().backward()
+except RuntimeError as e:
+    if rank == 0:
+        show("RuntimeError:", e)
+# [rank 0] static_graph=True: 3 steps ok, head_b.weight.grad is None
+# [rank 0] RuntimeError: Your training graph has changed in this iteration, e.g., one parameter is unused in first iteration, but then got used in the second iteration. this is not compatible with static_graph set to True.
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+- **The dead parameter is handled** without `find_unused_parameters`. With `static_graph=True` that flag no longer matters.
+- **A broken promise is caught**, here at the second step, with a clear error. For such a model use `find_unused_parameters=True`.
+
+It also makes some things work that plain DDP does not support (from the docstring, not run here):
+
+- reentrant backward passes,
+- activation checkpointing of the same layer more than once, or with unused parameters (only an issue for the old `use_reentrant=True` kind),
+- parameters that are used outside of `forward`.
+
+| | `find_unused_parameters=True` | `static_graph=True` |
+|---|---|---|
+| Used parameters may change between steps | yes | no, it raises |
+| Cost | a graph search after every forward | none after the first step |
+| Use when | the model really is dynamic | the model is fixed but has unused parameters, or needs one of the cases above |
+
+### How the first step works
+
+At step 1 DDP does not know yet which parameters are used, so it cannot send the gradients bucket by bucket during backward as usual. The first step is special (from the 2.15 source):
+
+```text
+step 1
+  forward     DDP passes the output through _DDPSink, an autograd function that does nothing
+  backward    ...reaches _DDPSink, which queues a callback: reducer._delay_all_reduce
+              ...computes all the gradients, sends nothing
+  end of      the callback runs: it notes which parameters got a gradient,
+  backward    then sends all the gradients at once
+
+step 2 on     the normal way: buckets are sent during backward, unused parameters are skipped
+```
+
+The thing to remember: **the first sync is triggered by `backward()` passing through the output of `ddp_model(...)`.**
+
+### When backward runs inside forward
+
+That trigger is missed when `backward()` is called **before the forward of the wrapper has returned**: the loss has not gone through `_DDPSink` yet, so nothing queues the callback.
+
+This was a real bug in Lightning ([#21251](https://github.com/Lightning-AI/pytorch-lightning/pull/21251), fixed in October 2025). Lightning runs `training_step` inside the forward of the DDP wrapper:
+
+```text
+automatic optimization                     manual optimization
+ddp forward:                               ddp forward:
+    training_step returns the loss             training_step:
+the loss goes through _DDPSink                     self.manual_backward(loss)    <- backward is here
+Lightning calls loss.backward()                    opt.step()
+    -> the callback runs -> synced         the forward returns: too late
+```
+
+With manual optimization and `DDPStrategy(static_graph=True)` the gradients were not synced, and nothing failed: every rank trained on its own gradient. The fix calls `reducer._delay_all_reduce()` by hand, once, after the first backward.
+
+Reproduced here in plain PyTorch, with a module that calls `backward()` inside its `forward` and prepares the reducer the way Lightning does (4 CPU processes, private APIs, Lightning itself not run): with `static_graph=True` the gradients stayed different on every rank at every step. With one call to `reducer._delay_all_reduce()` after the first backward they were the same from step 1 on.
+
+> [!NOTE]
+> In a plain PyTorch loop this cannot happen: `loss.backward()` comes after `ddp_model(x)` has returned. It matters when a framework, or your own module, runs the backward inside the wrapped forward.
 
 ---
 
@@ -192,12 +335,12 @@ From the 2.15 docstring. The first group is the one that matters in practice.
 | Argument | Default | What it does |
 |---|---|---|
 | `find_unused_parameters` | `False` | see [above](#unused-parameters) |
-| `static_graph` | `False` | promise that the graph and the used parameters never change. Also what makes several rounds of activation checkpointing per layer work |
+| `static_graph` | `False` | promise that the graph and the used parameters never change. See [above](#static_graph) |
 | `bucket_cap_mb` | 25 | size of a gradient bucket in MiB. See [the buckets](./01-how-it-works.md#when-the-gradients-are-sent) |
 | `gradient_as_bucket_view` | `False` | make `.grad` a view into the bucket instead of a copy. Saves memory equal to the size of the gradients |
 | `process_group` | the world | sync only inside this group |
 | `init_sync` | `True` | send rank 0's weights to everyone in the constructor. With `False` you must guarantee equal weights yourself |
-| `forward_sync_buffers` | `True` | send rank 0's buffers at every forward. Replaces `broadcast_buffers`, deprecated since 2.13 |
+| `forward_sync_buffers` | `True` | send rank 0's buffers at every forward, [in eval mode too](#during-evaluation). With `False` nothing ever syncs the buffers. Replaces `broadcast_buffers`, deprecated since 2.13 |
 | `skip_all_reduce_unused_params` | `False` | do not send unused parameters at all. They must be the same ones on every rank for the whole run |
 | `batched_grad_copy` | `False` | copy gradients into a bucket in one batched op. Helps models with very many small parameters |
 | `lazy_bucket_allocation` | `False` | allocate buckets only when needed and free them after backward |

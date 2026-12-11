@@ -15,4 +15,4 @@ Read the pages in order.
 - [How It Works](./01-how-it-works.md): DDP rebuilt by hand with one `all_reduce`, why the average is the right gradient, what is sent and when.
 - [Usage](./02-usage.md): a complete training script, launching it, batch size and learning rate, saving and loading, mixed precision, gradient accumulation with `no_sync`.
 - [Data & Evaluation](./03-data-and-evaluation.md): `DistributedSampler`, `set_epoch`, and how to count every validation sample exactly once.
-- [Gotchas & Tuning](./04-gotchas-and-tuning.md): when DDP scales and when it does not (measured), `SyncBatchNorm`, unused parameters, the constructor arguments.
+- [Gotchas & Tuning](./04-gotchas-and-tuning.md): when DDP scales and when it does not (measured), BatchNorm and `SyncBatchNorm` in training and evaluation, unused parameters and `static_graph`, the constructor arguments.
