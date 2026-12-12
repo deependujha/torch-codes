@@ -2,7 +2,7 @@
 
 When DDP gives a speedup and when it does not, the tools for the common special cases, and the list of things that go wrong.
 
-Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Two snippets ran on CPU instead and say so.
+Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ---
 
@@ -270,8 +270,6 @@ except RuntimeError as e:
 # [rank 0] RuntimeError: Your training graph has changed in this iteration, e.g., one parameter is unused in first iteration, but then got used in the second iteration. this is not compatible with static_graph set to True.
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 - **The dead parameter is handled** without `find_unused_parameters`. With `static_graph=True` that flag no longer matters.
 - **A broken promise is caught**, here at the second step, with a clear error. For such a model use `find_unused_parameters=True`.
 
@@ -321,7 +319,7 @@ Lightning calls loss.backward()                    opt.step()
 
 With manual optimization and `DDPStrategy(static_graph=True)` the gradients were not synced, and nothing failed: every rank trained on its own gradient. The fix calls `reducer._delay_all_reduce()` by hand, once, after the first backward.
 
-Reproduced here in plain PyTorch, with a module that calls `backward()` inside its `forward` and prepares the reducer the way Lightning does (4 CPU processes, private APIs, Lightning itself not run): with `static_graph=True` the gradients stayed different on every rank at every step. With one call to `reducer._delay_all_reduce()` after the first backward they were the same from step 1 on.
+Reproduced here in plain PyTorch, with a module that calls `backward()` inside its `forward` and prepares the reducer the way Lightning does (private APIs, Lightning itself not run): with `static_graph=True` the gradients stayed different on every rank at every step. With one call to `reducer._delay_all_reduce()` after the first backward they were the same from step 1 on.
 
 > [!NOTE]
 > In a plain PyTorch loop this cannot happen: `loss.backward()` comes after `ddp_model(x)` has returned. It matters when a framework, or your own module, runs the backward inside the wrapped forward.
@@ -396,8 +394,6 @@ except RuntimeError as e:
 # [rank 0] detach_() on such a gradient: RuntimeError: Can't detach views in-place. Use detach() instead. If you are using DistributedD
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 - **`False`: four separate tensors**, one per parameter. The bucket is a fifth one that this snippet cannot see.
 - **`True`: all four gradients are views into one piece of memory of 212 numbers.** That piece is the bucket.
 - **`g._base is not None`** is how to tell a view from a tensor that owns its memory.
@@ -405,36 +401,31 @@ Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
 ### What it saves, measured
 
-A 403M-parameter model (1.50 GiB of weights) with AdamW on 4 T4s. The run is part of the [FSDP2 memory benchmark](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp), where the script is.
+A 403M-parameter model (1.50 GiB of weights) with AdamW on 4 T4s. The script is in the [FSDP2 memory benchmark](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp).
 
 | | Peak memory per GPU | Time per step |
 |---|---|---|
-| `DDP(model)` | 9.00 GiB | 693 ms |
-| `DDP(model, gradient_as_bucket_view=True)` | 7.50 GiB | 679 ms |
+| `DDP(model)` | 9.00 GiB | 694 ms |
+| `gradient_as_bucket_view=True` | 7.50 GiB | 679 ms |
+| `lazy_bucket_allocation=True` | 7.51 GiB | 694 ms |
+| both | 7.50 GiB | 679 ms |
 
-- **1.50 GiB less: exactly the size of the gradients**, as the docstring says.
-- **About 2% faster in this run.** The copy from the bucket back into `.grad` is gone. A difference this small can also be noise.
-- **7.50 GiB is still above the floor of 6.0 GiB** (weights + gradients + two AdamW tensors = 4x the model). Where the other 1.5 GiB goes was not looked into for these notes.
+- **1.50 GiB less: exactly the size of the gradients**, as the docstring says. And 2% faster: the copy from the bucket back into `.grad` is gone.
+- **`lazy_bucket_allocation=True`** attacks the same memory from the other side: it frees the buckets after backward instead of keeping them. It saves the same memory, not the copy. Together they save nothing more, so `gradient_as_bucket_view` alone is enough.
+- **7.50 GiB is still above the floor of 6.0 GiB** (weights + gradients + two AdamW tensors = 4x the model).
 
 ### Pros and cons
 
 | For | Against |
 |---|---|
-| Saves memory equal to all the gradients: 1x the model | `grad.detach_()` raises. A view cannot be detached in place |
+| Saves memory equal to all the gradients: 1x the model | `grad.detach_()` raises: a view cannot be detached in place. Only very old code does that. `zero_grad()` does not |
 | Saves the copy from the bucket back into `.grad` | Gradients of one bucket share one piece of memory. Keeping a reference to one `.grad` keeps the whole bucket alive |
-| No change to the training loop | |
+| No change to the training loop, to what is sent, or to the result | |
 
-Details:
-
-- **Only very old code calls `detach_()` on a gradient.** `optimizer.zero_grad()` and `model.zero_grad()` do not: they ran fine above.
-- **`zero_grad()` sets `.grad` to `None` by default**, which drops the view. At the next backward, autograd makes a new gradient tensor, and DDP copies it into the bucket and turns `.grad` into a view again. So the copy **into** the bucket stays, and the memory saving stays too, because the new tensor only lives for a moment. With `zero_grad(set_to_none=False)` the view survives and backward writes straight into the bucket. (From the docstring of `batched_grad_copy`, not measured here.)
-- **The docstring says the gradients are views "after the first iteration"**, so measure the memory from the second step on. In the run above they were already views after the first step.
-- **It does not change what is sent or the result.** The same buckets, the same `all_reduce`, the same gradients.
+- **`zero_grad()` sets `.grad` to `None` by default**, which drops the view. At the next backward DDP copies the new gradient into the bucket and makes `.grad` a view again. So the copy **into** the bucket stays, and the memory saving stays too. With `zero_grad(set_to_none=False)` the view survives and backward writes straight into the bucket (from the docstring of `batched_grad_copy`).
 
 > [!TIP]
-> Turn it on when DDP is close to the memory limit. It is the cheapest memory saving DDP has: one argument and no change to the loop. It does not change what DDP is: every rank still holds the full weights, gradients and optimizer state. When that does not fit, the answer is [FSDP2](../05-fsdp2/intro.md).
-
-Related: `lazy_bucket_allocation=True` (see the [table below](#constructor-arguments)) attacks the same memory from the other side: it frees the buckets after backward instead of keeping them (from the docstring, not run here).
+> Turn it on when DDP is close to the memory limit: one argument, no change to the loop. It does not change what DDP is: every rank still holds the full weights, gradients and optimizer state. When that does not fit, the answer is [FSDP2](../05-fsdp2/intro.md).
 
 ---
 

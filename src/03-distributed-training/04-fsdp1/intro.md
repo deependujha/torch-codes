@@ -17,4 +17,12 @@ Read [FSDP2: How It Works](../05-fsdp2/01-how-it-works.md) first. The reason for
 
 - [How It Works](./01-how-it-works.md): the wrapper, the flat parameter, what a rank really stores, and the sharding strategies.
 - [Usage](./02-usage.md): wrapping policies, the training loop, gradient clipping, mixed precision, `no_sync`, state dicts and checkpoints.
-- [FSDP1 vs FSDP2](./03-fsdp1-vs-fsdp2.md): what changed, the argument-by-argument mapping, a checkpoint moved from one to the other, and measured numbers side by side.
+- [FSDP1 vs FSDP2](./03-fsdp1-vs-fsdp2.md): what changed and why, in detail:
+  - [Flat parameter against per-parameter sharding](./03-fsdp1-vs-fsdp2.md#flat-parameter-against-per-parameter-sharding): what each means, on the same four tensors.
+  - [State dicts: why FSDP2 needs no communication](./03-fsdp1-vs-fsdp2.md#state-dicts-why-fsdp2-needs-no-communication)
+  - [GPU memory: `record_stream` and the rate limiter](./03-fsdp1-vs-fsdp2.md#gpu-memory-record_stream-and-the-rate-limiter)
+  - [The API: a wrapper against in place](./03-fsdp1-vs-fsdp2.md#the-api-a-wrapper-against-in-place)
+  - [Control over communication](./03-fsdp1-vs-fsdp2.md#control-over-communication)
+  - [What FSDP2 gives up](./03-fsdp1-vs-fsdp2.md#what-fsdp2-gives-up)
+  - [In a few sentences](./03-fsdp1-vs-fsdp2.md#in-a-few-sentences): the answer to "how is FSDP2 different".
+  - then the argument-by-argument mapping, a checkpoint moved from one to the other, and measured numbers side by side.

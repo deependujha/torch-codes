@@ -12,6 +12,10 @@ optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)  # after fully_shard
 
 FSDP2 is the current implementation in PyTorch: the function `torch.distributed.fsdp.fully_shard`, built on [DTensor](../02-device-mesh-and-dtensor.md). The older, class-based implementation is [FSDP1](../04-fsdp1/intro.md).
 
+## How it differs from FSDP1
+
+Same algorithm, different storage: FSDP1 joins all tensors of a unit into one flat 1D parameter and chunks it, FSDP2 shards every parameter by itself along dim 0 as a `DTensor`. From that follow the free sharded state dict, the unchanged module tree and names, and the deterministic memory. The full comparison, with the reasons, is in [FSDP1 vs FSDP2](../04-fsdp1/03-fsdp1-vs-fsdp2.md#what-is-different), and the short answer in [a few sentences](../04-fsdp1/03-fsdp1-vs-fsdp2.md#in-a-few-sentences).
+
 Read the pages in order the first time: each one builds on the one before. After that, use this index to jump to a topic.
 
 ## [How It Works](./01-how-it-works.md)

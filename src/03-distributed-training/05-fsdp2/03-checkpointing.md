@@ -9,7 +9,7 @@ dcp.save(state, checkpoint_id="checkpoint/step_5")  # called on every rank
 dcp.load(state, checkpoint_id="checkpoint/step_5")
 ```
 
-Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Everything on this page also runs on 4 CPU processes with `gloo`.
+Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ---
 
@@ -221,8 +221,6 @@ plain.load_state_dict(state["app"]["model"])  # <All keys matched successfully>
 - **Every tensor in the file is a full, normal tensor.** The plain model above gave the same fingerprint as the sharded one that was saved: -0.5991.
 - **The optimizer state is converted too**, under `state["app"]["optim"]`, keyed by parameter name.
 - **The other direction** is `torch_to_dcp` (in Python: `torch_save_to_dcp(file, folder)`): it turns a `torch.save` file into a DCP checkpoint that `dcp.load` can read on any number of ranks. Not run here.
-
-Ran on one CPU process, torch 2.15.
 
 ### From the model in memory
 

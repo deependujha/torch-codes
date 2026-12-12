@@ -9,7 +9,7 @@ fully_shard(model, mesh=mesh)
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 ```
 
-Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Everything on this page also runs on 4 CPU processes with `gloo`.
+Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ---
 
@@ -172,13 +172,23 @@ for module in model.modules():
 - **`nn.Module` has no recursive `reset_parameters()`**, so loop over `model.modules()`, or call your model's own init function.
 - **The optimizer goes after `fully_shard`**, as always. After `to_empty` is the usual place.
 
-All three were run on 4 CPU processes. The two loads gave the fingerprint of the model that was saved.
+The two loads gave the fingerprint of the model that was saved. The random init gave every rank a different part of one random tensor, with the spread of a normal init (std 0.0719 against 0.0720). The numbers themselves are not the ones a single process would draw from the same seed.
+
+What it saves, measured while building a 403M-parameter model (1.50 GiB of weights) on 4 T4s:
+
+| How the model is built | GPU peak | GPU after | CPU memory peak, per process |
+|---|---|---|---|
+| `Net().to(device)`, then `fully_shard` | 1.53 GiB | 0.38 GiB | 2.31 GiB |
+| `Net()` on CPU, then `fully_shard` | 0.50 GiB | 0.38 GiB | 2.31 GiB |
+| `meta`, `fully_shard`, `to_empty`, init | 0.38 GiB | 0.38 GiB | 0.96 GiB |
+
+- **All three end the same**: 0.38 GiB, a quarter of the model. They differ in the peak on the way.
+- **`Net().to(device)` first** needs the whole model on every GPU: 1.53 GiB.
+- **Building on CPU** (`Net()`, no `.to(device)`) is the halfway option: `fully_shard` moves one group at a time to the GPU and shards it, so the GPU peak is the shards plus one block. The normal init just works. The price is the full model in CPU memory in every process.
+- **`meta`** never holds the full model anywhere.
 
 > [!WARNING]
-> **The random init is only correct on GPUs.** Every rank has to draw a different part of one random tensor. DTensor does that on CUDA only (`torch/distributed/tensor/_random.py`: "Currently we only support correct RNG on cuda/cuda-like devices"). On CPU the loop ran, and every rank drew the same numbers: each weight came out as four identical quarters. Not run on GPUs for these notes.
-
-> [!NOTE]
-> A halfway option: build the model on **CPU** (`Net()`, no `.to(device)`) and call `fully_shard`. It moves one group at a time to the GPU and shards it, so the GPU never holds the full model, and the normal init just works. The price is a full copy in CPU memory in every process. (From the source, not run on GPUs here.)
+> **The random init needs a GPU mesh and the same seed on every rank.** DTensor's random ops are only correct on CUDA. On a CPU mesh (`gloo`) every rank draws the same numbers, and each weight comes out as four identical quarters.
 
 ---
 
@@ -326,8 +336,6 @@ if rank == 0:
 # [rank 3] norm of my pieces: 0.6934 | global norm: 1.5597 | after clipping: 0.5000
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 - **The norm of a rank's own pieces is different on every rank**, and none of them is the number to clip by.
 - **The global norm is the same on every rank**: 1.5597, which is the four local norms combined, \\( \\sqrt{0.7027^2 + 0.8393^2 + 0.8681^2 + 0.6934^2} \\). Computing it takes a communication step, so `clip_grad_norm_` is a collective: call it on every rank.
 - **After clipping the global norm is `max_norm`**: 0.5. Every rank scaled its pieces by the same factor.
@@ -364,7 +372,7 @@ fully_shard(model, mp_policy=policy)
 | shard of the gradients, `p.grad` (stored) | no | `float32` |
 | optimizer state (stored) | no | `float32` |
 
-Checked for no policy, for `reduce_dtype=torch.float32` and for `reduce_dtype=torch.bfloat16` (4 CPU processes, torch 2.15): the stored shard, the gradient shard, every entry of `model.state_dict()` and AdamW's state were `float32` in all three.
+Checked for no policy, for `reduce_dtype=torch.float32` and for `reduce_dtype=torch.bfloat16`: the stored shard, the gradient shard, every entry of `model.state_dict()` and AdamW's state were `float32` in all three.
 
 ### What the policy does
 
@@ -392,8 +400,7 @@ if rank == 0:
 ```
 
 - **Inside the block everything is `bfloat16`**: the gathered weight, the input (cast by FSDP), the output.
-- **What is stored stays `float32`**: the rank's shard of the weight, and its shard of the gradient. The optimizer works on these.
-- **No extra copy is needed.** The optimizer needs full-precision weights. FSDP has them anyway, as shards, so the low-precision weights only exist while a block is gathered.
+- **What is stored stays `float32`**, as said above. So nothing extra is needed for the optimizer: FSDP has the `float32` shards anyway.
 - **The loss.** The logits come out in `bfloat16`. Cast them with `.float()` before the loss, as with autocast.
 
 ### The fields
@@ -467,8 +474,6 @@ if rank == 0:
 # [rank 0] both                  bfloat16       bfloat16       bfloat16        float32        float32        float32   1.5448
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 - **`torch.autocast` alone works, with no change to the loop you know.** The activations are `bfloat16`. But the weights are gathered and sent in `float32`: the `all_gather` is as large as without mixed precision.
 - **`mp_policy` alone gives `bfloat16` activations too, and halves the `all_gather`.** The gathered weights also take half the memory. This is what FSDP adds.
 - **Both together** show the same dtypes here as the policy alone.
@@ -483,10 +488,10 @@ Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 | Gathered weights in memory | full | half |
 | Changes to the loop | wrap the forward and the loss | none, but cast the logits with `.float()` before the loss |
 
-- **Use the policy.** It saves what `autocast` saves and also halves the `all_gather`s, the communication FSDP adds to a step. The tutorial linked above lists this as its advantage over `torch.amp`.
+- **Use the policy.** It saves what `autocast` saves and also halves the `all_gather`s, the communication FSDP adds to a step. On the [403M-parameter benchmark](./01-how-it-works.md#measured-memory-against-ddp) the `bfloat16` policy took the step from 955 ms to 653 ms, and the peak from 1.96 GiB to 1.88 GiB.
 - **Adding `autocast` on top** keeps its per-operation choices for the ops it treats as sensitive. Whether that is needed depends on the model. It was not compared for these notes.
-- **`float16` instead of `bfloat16`** needs loss scaling, as on one GPU: a [`GradScaler`](../../02-training-techniques/01-mixed-precision.md) around the optimizer step. Not run with FSDP2 for these notes. Prefer `bfloat16` when the GPU supports it.
-- **`autocast` with `torch.no_grad()`, and with [activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md) (`use_reentrant=False`)**, both ran correctly under `fully_shard` here (CPU, torch 2.15): the activations were `bfloat16` in the forward and again when the checkpointed block was recomputed in backward. The policy gave the same.
+- **`float16` instead of `bfloat16`** needs loss scaling, as on one GPU. `param_dtype=torch.float16` with the usual [`GradScaler`](../../02-training-techniques/01-mixed-precision.md) calls (`scaler.scale(loss).backward()`, `scaler.unscale_(optimizer)`, clip, `scaler.step(optimizer)`, `scaler.update()`) trains under FSDP2. Prefer `bfloat16` when the GPU supports it: no scaler.
+- **`autocast` with `torch.no_grad()`, and with [activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md) (`use_reentrant=False`)**, both ran correctly under `fully_shard`: the activations were `bfloat16` in the forward and again when the checkpointed block was recomputed in backward. The policy gave the same.
 
 ### A different policy per module
 
@@ -514,9 +519,7 @@ if rank == 0:
 # [rank 0] block 0: bfloat16 | block 1: float32 | block 2: bfloat16 | block 3: bfloat16
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
-- **Write `param_dtype=torch.float32`, not an empty policy.** Block 1 receives a `bfloat16` activation from block 0. With `param_dtype` set, FSDP casts the block's inputs to it. An empty `MixedPrecisionPolicy()` casts nothing, and a `float32` weight then meets a `bfloat16` input: `RuntimeError: mat1 and mat2 must have the same dtype, but got BFloat16 and Float` (also run).
+- **Write `param_dtype=torch.float32`, not an empty policy.** Block 1 receives a `bfloat16` activation from block 0. With `param_dtype` set, FSDP casts the block's inputs to it. An empty `MixedPrecisionPolicy()` casts nothing, and a `float32` weight then meets a `bfloat16` input: `RuntimeError: expected scalar type BFloat16 but found Float`.
 - **The way back needs nothing.** Block 2's policy casts its inputs to `bfloat16` again.
 - Use it for a module that is unstable in 16 bits, such as a final normalisation or an output layer.
 

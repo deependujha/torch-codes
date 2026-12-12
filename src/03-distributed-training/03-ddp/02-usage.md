@@ -231,7 +231,7 @@ Both rows give the same gradient. Averaging over the ranks and adding up over th
 
 `ddp_model.no_sync()` is a `with` block. A forward and backward inside it send nothing: the gradient stays on the rank, in `.grad`, like in a single-GPU run. The first backward **outside** the block sends whatever is in `.grad` by then, which is everything accumulated, not only the last batch.
 
-Two batches, done both ways. Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+Two batches, done both ways:
 
 ```python
 import torch.nn.functional as F
@@ -265,10 +265,10 @@ F.mse_loss(ddp_model(x2), y2).backward()      # batch 2: sends .grad, which hold
 after_2 = grad()
 
 show("B after batch 1", after_1, "| B after batch 2", after_2, "| A", plain)
-# [rank 0] B after batch 1 [-1.522, 1.812, -1.399] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
-# [rank 1] B after batch 1 [0.392, 1.614, -1.253] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
-# [rank 2] B after batch 1 [0.78, 0.707, -0.02] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
-# [rank 3] B after batch 1 [0.31, 1.336, -0.473] | B after batch 2 [0.132, 1.384, -2.654] | A [0.132, 1.384, -2.654]
+# [rank 0] B after batch 1 [0.75, 3.088, -0.7] | B after batch 2 [0.586, 1.04, -2.703] | A [0.586, 1.04, -2.703]
+# [rank 1] B after batch 1 [1.001, 0.466, -1.381] | B after batch 2 [0.586, 1.04, -2.703] | A [0.586, 1.04, -2.703]
+# [rank 2] B after batch 1 [-0.433, -0.596, -2.206] | B after batch 2 [0.586, 1.04, -2.703] | A [0.586, 1.04, -2.703]
+# [rank 3] B after batch 1 [1.957, -0.059, -1.801] | B after batch 2 [0.586, 1.04, -2.703] | A [0.586, 1.04, -2.703]
 ```
 
 - **After batch 1** every rank has a different gradient: its own, nothing was sent.
@@ -280,8 +280,6 @@ show("B after batch 1", after_1, "| B after batch 2", after_2, "| A", plain)
 ### In a training loop
 
 The last batch of every group runs outside `no_sync()` and is followed by the optimizer step. The others run inside. As in single-GPU accumulation, every loss is divided by `accum_steps`.
-
-Output of this snippet: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ```python
 import torch.nn.functional as F
@@ -323,8 +321,6 @@ The same loop with the [AMP and clipping](#with-mixed-precision-and-gradient-cli
 
 This one also handles a number of batches that does not divide by `accum_steps`: 10 batches leave a group of 2 at the end, and it must send and step too.
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 ```python
 from contextlib import nullcontext
 
@@ -360,10 +356,10 @@ for i, (x, y) in enumerate(batches):
 
 checksum = sum(p.double().sum().item() for p in model.parameters())
 show(f"10 batches, 3 optimizer steps, 3 syncs | sum of all weights {checksum:.6f}")
-# [rank 0] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
-# [rank 1] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
-# [rank 2] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
-# [rank 3] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -3.038351
+# [rank 0] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -2.967737
+# [rank 1] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -2.967737
+# [rank 2] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -2.967737
+# [rank 3] 10 batches, 3 optimizer steps, 3 syncs | sum of all weights -2.967737
 ```
 
 - **`last`** is true on every 4th batch and on the final batch, so the leftover group (here batches 9 and 10) is not lost. Its loss is still divided by `accum_steps`: see [The leftover group](../../02-training-techniques/05-gradient-accumulation.md#the-leftover-group) for the other choice.
@@ -381,8 +377,6 @@ show(f"10 batches, 3 optimizer steps, 3 syncs | sum of all weights {checksum:.6f
 ## With activation checkpointing
 
 [Activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md) goes inside the model's `forward`, so DDP does not see it. Wrap the model as usual:
-
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
 ```python
 import torch.nn.functional as F
@@ -425,10 +419,10 @@ for use_checkpoint in (False, True):
     sums[use_checkpoint] = sum(p.double().sum().item() for p in ddp_model.parameters())
 
 show(f"sum of all weights after 3 steps | plain {sums[False]:.6f} | checkpointed {sums[True]:.6f}")
-# [rank 0] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
-# [rank 1] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
-# [rank 2] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
-# [rank 3] sum of all weights after 3 steps | plain 7.779276 | checkpointed 7.779276
+# [rank 0] sum of all weights after 3 steps | plain 7.889559 | checkpointed 7.889559
+# [rank 1] sum of all weights after 3 steps | plain 7.889559 | checkpointed 7.889559
+# [rank 2] sum of all weights after 3 steps | plain 7.889559 | checkpointed 7.889559
+# [rank 3] sum of all weights after 3 steps | plain 7.889559 | checkpointed 7.889559
 ```
 
 The same weights with and without checkpointing, on every rank: it changes the memory used, not the result.

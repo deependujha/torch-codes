@@ -6,7 +6,7 @@ The defaults free memory as aggressively as possible. Every knob on this page gi
 fully_shard(block, mesh=mesh, reshard_after_forward=False)  # keep the weights for backward: one all_gather less
 ```
 
-Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15, except the snippets that say they ran on CPU. Everything on this page also runs on 4 CPU processes with `gloo`.
+Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ---
 
@@ -140,8 +140,6 @@ if rank == 0:
 # [rank 0] backward done              0%       0%
 ```
 
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
-
 Each block is 25% of this model and the root group 1%.
 
 - **Default: never more than one block** (plus the root). After forward only the root is left: 1%.
@@ -165,7 +163,7 @@ On a 403M-parameter model (1.50 GiB of weights, 12 blocks) with AdamW on 4 T4s, 
 | DDP, `gradient_as_bucket_view=True` | 7.50 GiB | 679 ms |
 
 - **`False` costs 0.88 GiB more** than the default, and makes the step 25% faster: 12 fewer `all_gather`s per step, one per block.
-- **Where 2.84 GiB comes from.** The peak is when backward starts: the rank's shards of the weights and of the two AdamW tensors (3 x 0.375 = 1.125 GiB), **all** the full weights (1.50 GiB), and the full gradient of the block in backward (0.125 GiB). That is 2.75 GiB, and the rest is buffers of collectives. (This is my accounting of the total. The parts were not measured one by one.)
+- **Where 2.84 GiB comes from.** The peak is when backward starts: the rank's shards of the weights and of the two AdamW tensors (3 x 0.375 = 1.125 GiB), **all** the full weights (1.50 GiB), and the full gradient of the block in backward (0.125 GiB). That is 2.75 GiB, and the rest is buffers of collectives. (An accounting of the total, not measured part by part.)
 - **It is as fast as DDP here**, with a third of DDP's memory.
 - How much time it saves depends on how slow an `all_gather` is next to the compute. On T4s without a fast link between the cards it is a lot. Measure on your own hardware.
 
@@ -215,8 +213,6 @@ if rank == 0:
     show("blocks 2 and 3 kept:", counts)
 # [rank 0] blocks 2 and 3 kept: {'all_gather': 7, 'reduce_scatter': 5, 'all_reduce': 0}
 ```
-
-Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
 Two blocks kept, two gathers saved: 7 instead of 9. So the choice is not all or nothing: keep as many groups as the memory allows.
 
@@ -299,7 +295,7 @@ if rank == 0:
 # [rank 0] one step: {'all_gather': 9, 'reduce_scatter': 5, 'all_reduce': 0}
 ```
 
-The number of collectives is unchanged. Only their timing changes: with two groups prefetched, up to three groups can be gathered at the same moment. Whether that makes a step faster depends on the hardware. It was not measured for these notes.
+The number of collectives is unchanged. Only their timing changes: with two groups prefetched, up to three groups can be gathered at the same moment. On the [403M-parameter benchmark](./01-how-it-works.md#measured-memory-against-ddp) it did not help: 954 ms per step against 955 ms, and the peak went from 1.96 GiB to 2.05 GiB. FSDP's own prefetch of the next group already covers what there is to overlap on this machine. Try it when the links are slower than the compute.
 
 ---
 
@@ -379,7 +375,17 @@ optimizer.step()                on the CPU, with CPU optimizer state
 - **Pass it to every `fully_shard` call**, like `mp_policy`.
 - **It has no effect on what is gathered**: [`reshard_after_forward`](#reshard_after_forward) still decides how long the full weights stay on the GPU.
 
-From the docstring and the source. On 4 CPU processes the policy runs with `pin_memory=False` and trains, but there is no GPU to offload from, and `pin_memory=True` raises `Cannot access accelerator device when none is available`. Its effect on GPU memory and speed was not measured for these notes.
+Measured on the [403M-parameter benchmark](./01-how-it-works.md#measured-memory-against-ddp), with the model built on CPU so that it never sits on the GPU in full:
+
+| | Peak GPU memory | Time per step |
+|---|---|---|
+| FSDP2, default | 1.96 GiB | 955 ms |
+| `CPUOffloadPolicy()` | 0.56 GiB | 2221 ms |
+| `CPUOffloadPolicy(pin_memory=False)` | 0.56 GiB | 2567 ms |
+
+- **3.5 times less GPU memory, 2.3 times slower.** The time goes into the copies and into AdamW stepping on the CPU.
+- **Pinning helps**: 2221 ms against 2567 ms.
+- Checked in a small run: the weight a block computes with is on `cuda:0`, and the stored shard, its gradient and AdamW's state are on `cpu`.
 
 ---
 
@@ -494,7 +500,7 @@ if rank == 0:
       fully_shard(m, mesh=mesh)
   ```
 
-  Both ways were run on 4 CPU processes: the EMA weights matched `decay * old + (1 - decay) * new`.
+  With both, the EMA weights matched `decay * old + (1 - decay) * new`.
 
 - **Only `forward()` gathers the weights.** A model called through another method, such as `generate` or `encode`, runs with sharded weights and fails. Register the method:
 
