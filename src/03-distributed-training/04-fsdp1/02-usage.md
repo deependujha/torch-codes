@@ -130,18 +130,97 @@ def fingerprint(model):
 
 ## Wrapping
 
-`auto_wrap_policy` decides which submodules get a wrapper of their own, and so what the units are.
+An FSDP **unit** is one `FullyShardedDataParallel` wrapper with one flat parameter: the tensors it owns are gathered together and freed together. Wrapping is deciding which modules get a wrapper of their own. It is FSDP1's version of "which modules do I call `fully_shard` on".
 
-| `auto_wrap_policy` | Units |
-|---|---|
-| `None` (default) | only the root: the whole model is **one** unit, gathered at once. Rarely what you want. |
-| `ModuleWrapPolicy({Block, ...})` | one unit per module of the listed classes, plus the root for the rest |
-| `functools.partial(size_based_auto_wrap_policy, min_num_params=N)` | wraps subtrees once they hold at least `N` parameters |
-| your own callable | `policy(module, recurse, nonwrapped_numel) -> bool` |
+### The order: inner first, root last
 
-You can also wrap by hand, bottom-up: replace each block with `FSDP(block)` and then wrap the root. That is what the policy does for you.
+The same rule as in FSDP2, and for the same reason: **a unit owns every parameter below it that no inner unit has taken yet.**
 
-The constructor arguments that matter most (all descriptions from the docstring):
+```text
+FSDP2                                      FSDP1
+for block in model.blocks:                 for i, block in enumerate(model.blocks):
+    fully_shard(block)                         model.blocks[i] = FSDP(block)      # the inner units first
+fully_shard(model)       # the root        model = FSDP(model)                    # the root: what is left
+```
+
+- **The root wrapper is always there.** It owns what no inner unit took (here the embedding and the head), and it is the object you train.
+- **The other way round does not work.** A root wrapped first has already put every parameter into its own flat parameter. There is nothing left for an inner wrapper.
+- **In practice nobody writes that loop.** You pass `auto_wrap_policy` to the one outer `FSDP(...)` call. It walks the module tree bottom-up (post-order: children before their parent), wraps every module the policy picks, and then the outer call wraps the root. From `wrap.py`: "Since the wrapping proceeds bottom up, each FSDP instance manages the parameters in its subtree excluding any already managed by a child FSDP instance."
+- **The inner wrappers get the root's arguments** (`sharding_strategy`, `mixed_precision`, ...), unless a `CustomPolicy` overrides them.
+
+### `auto_wrap_policy`
+
+All of these are in `torch.distributed.fsdp.wrap`.
+
+| Policy | Wraps | How you write it |
+|---|---|---|
+| `None` (the default) | nothing but the root: the whole model is **one** unit, gathered at once. No memory saved at the peak | `FSDP(model)` |
+| `ModuleWrapPolicy({Block, ...})` | every module that is an instance of one of the classes | `FSDP(model, auto_wrap_policy=ModuleWrapPolicy({Block}))` |
+| `transformer_auto_wrap_policy` | the same thing, as an older function. The source: "See `_module_wrap_policy`" | `functools.partial(transformer_auto_wrap_policy, transformer_layer_cls={Block})` |
+| `size_based_auto_wrap_policy` | by size: a module becomes a unit once the parameters below it that are not in a unit yet reach `min_num_params` | `functools.partial(size_based_auto_wrap_policy, min_num_params=int(1e8))` |
+| `CustomPolicy(fn)` | whatever `fn(module)` says: `False` no, `True` yes, or a `dict` of constructor arguments to wrap **with those arguments changed** | `CustomPolicy(lambda m: isinstance(m, Block))` |
+| `lambda_auto_wrap_policy` | older function form of the `True` / `False` case | `functools.partial(lambda_auto_wrap_policy, lambda_fn=...)` |
+| your own callable | see below | `policy(module, recurse, nonwrapped_numel) -> bool` |
+
+- **`ModuleWrapPolicy` is the one to use**, and what most code after 2023 has. `transformer_auto_wrap_policy` with `functools.partial` is how the same thing was written before, and is what older tutorials and repos show. Read both as "one unit per transformer block".
+- **`size_based_auto_wrap_policy`** was the first policy (its default threshold is `1e8` parameters). It never wraps an `nn.ModuleList` or `nn.ModuleDict` by itself, and it does not go inside an `nn.MultiheadAttention`. It is hard to predict which modules end up as units, which is why the class-based policy replaced it.
+- **`CustomPolicy` with a dict** is how one model gets units with different settings:
+
+  ```python
+  def choose(module):
+      if module is last:
+          return {"sharding_strategy": ShardingStrategy.SHARD_GRAD_OP}  # wrap, with this argument changed
+      return isinstance(module, Block)                                  # True: wrap with the root's arguments
+
+
+  model = FSDP(net, auto_wrap_policy=CustomPolicy(choose))
+  ```
+
+- **The plain-callable form.** FSDP calls the policy twice per module during its walk down the tree:
+
+  | `recurse` | The question | What to return |
+  |---|---|---|
+  | `True` | "should I keep going down into this module's children?" | almost always `True` |
+  | `False` | "should **this** module become a unit?" | your decision |
+
+  `nonwrapped_numel` is the number of parameters under the module that no unit has taken yet. Only the size-based policy uses it.
+
+### `wrap` and `enable_wrap`
+
+A third way: the **model's own code** marks the layers that should become units, and a context manager decides whether the marks do anything.
+
+```python
+from torch.distributed.fsdp.wrap import enable_wrap, wrap
+
+
+class MarkedNet(Net):
+    def __init__(self):
+        super().__init__()
+        self.blocks = nn.ModuleList(wrap(block) for block in self.blocks)  # a mark
+
+
+plain = MarkedNet()                           # outside the context: wrap() returns the module as it is
+
+with enable_wrap(wrapper_cls=FSDP, device_id=torch.cuda.current_device()):
+    marked = MarkedNet()                      # inside: every wrap(...) becomes FSDP(..., device_id=...)
+model = FSDP(marked, device_id=torch.cuda.current_device())  # the root, as always
+```
+
+- **`wrap(module)`** returns `FSDP(module, **kwargs)` when called inside an `enable_wrap` context, and the module unchanged otherwise. So the same model class works with and without FSDP.
+- **`enable_wrap(wrapper_cls=FSDP, **kwargs)`** supplies the constructor arguments for every `wrap` inside it. Arguments given to `wrap(module, ...)` itself win over them.
+- **Why it exists: memory while building.** A layer is sharded the moment it is created, before the next one exists, so the full model is never in memory at once. The docstring: "wrapping large layers so that they get sharded (in-place) during initialization, to avoid running out of system memory". It is FSDP1's answer to the problem FSDP2 solves with [the `meta` device](../05-fsdp2/02-usage.md#a-model-that-does-not-fit-on-one-gpu).
+- **This is what Lightning's `configure_model` runs inside.** See [Lightning](#lightning).
+- Contexts cannot be nested.
+
+### Rules
+
+- **Parameters shared by two modules must be in the same unit** (tied input and output embeddings, for example). Leave both to the root, or wrap a module that contains both.
+- **A policy refuses a model that already has wrapped children**: `Child module ... is already wrapped`. Wrap by hand or with a policy, not both. (Lightning drops the policy with a warning in that case.)
+- **Create the optimizer after wrapping**, from the wrapped model. See [`use_orig_params`](#use_orig_params).
+
+### Constructor arguments
+
+All descriptions from the docstring.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -362,7 +441,35 @@ if rank == 0:
 
 ## `use_orig_params`
 
-With `use_orig_params=True` the model lists its original parameters again, so an optimizer can use different settings per parameter (no weight decay on biases, for example).
+It decides **which parameters the wrapped model shows** to you and to the optimizer.
+
+| | `use_orig_params=False` (the default) | `use_orig_params=True` |
+|---|---|---|
+| `model.named_parameters()` | one `_flat_param` per unit | the original parameters, under their names (behind the wrapper prefixes) |
+| What they are | the unit's flat parameter: this rank's 1D chunk | the same objects as before wrapping. Their data is a view into the flat parameter: this rank's part of it, 1D, possibly empty |
+| The optimizer sees | one tensor per unit, weights and biases and norms mixed | every parameter by itself |
+| Per-parameter settings (no weight decay on biases, layer-wise learning rates) | not possible inside a unit | work as usual |
+| An optimizer created **before** wrapping | holds parameters the model no longer uses | still valid: the parameter objects are kept |
+| `torch.compile` | not supported | required (from the docstring) |
+
+**What happens with `False`.** Wrapping removes the original parameters from the module and registers the flat parameter in their place. `named_parameters()` then lists one entry per unit, called `..._flat_param`, and nothing else. During forward FSDP puts the weights back as plain tensors (views into the gathered flat parameter), which is why the model still computes. But they are not parameters, so nothing that walks `named_parameters()` finds them.
+
+**Why `True` exists: the optimizer.** With one flat parameter per unit, the optimizer applies the same weight decay and learning rate to everything inside the unit. The usual recipe "no weight decay on biases and norm weights" cannot be written. With `True` the original parameters are there again and parameter groups work:
+
+```python
+model = wrapped_net(use_orig_params=True)
+
+
+def is_matrix(name):
+    return name.endswith("weight") and "norm" not in name
+
+
+decay = [p for name, p in model.named_parameters() if is_matrix(name)]
+no_decay = [p for name, p in model.named_parameters() if not is_matrix(name)]
+optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": no_decay, "weight_decay": 0.0}], lr=1e-3)
+```
+
+**The catch: the shapes.** The names are back, the tensors are not:
 
 ```python
 model = wrapped_net(use_orig_params=True)
@@ -376,7 +483,112 @@ if rank == 0:
 # [rank 0] _fsdp_wrapped_module.blocks.0._fsdp_wrapped_module.fc1.weight  (8176,)
 ```
 
-The names are the original ones, behind the wrapper prefixes. But look at the shapes on rank 0: `embed.weight` is `(401,)` and `embed.bias` is `(0,)`. The parameters are still 1D slices of the flat parameter. The root unit's piece on rank 0 is 401 numbers long and lies entirely inside `embed.weight`, so rank 0 has nothing of `embed.bias`.
+- **Every parameter is 1D and holds only this rank's part.** `embed.weight` is `(401,)`, not `(64, 20)`: the root unit's chunk on rank 0 is 401 numbers long and lies entirely inside `embed.weight`.
+- **A parameter can be empty on a rank**: `embed.bias` is `(0,)` here, because none of it fell into rank 0's chunk. From the docstring: "An original parameter may have all, some, or none of its data present for a given rank."
+- **So do not read weights from them.** They are handles for the optimizer. To look at real weights, use [`summon_full_params`](./01-how-it-works.md#seeing-the-real-weights).
+- **Optimizers that only do element-wise maths are fine** (SGD, Adam, AdamW): a 1D slice updates like any tensor. An optimizer that uses a parameter's shape (per-layer norms as in LARS or LAMB, for example) sees the wrong shape. That follows from the shapes above. It was not tried here.
+
+Which one legacy code uses: plain PyTorch code usually leaves the default (`False`) and creates the optimizer from `model.parameters()` after wrapping. [Lightning](#lightning) sets `True` unless told otherwise.
+
+---
+
+## Lightning
+
+`strategy="fsdp"` in Lightning is **FSDP1**: `FSDPStrategy` wraps your `LightningModule` in `FullyShardedDataParallel`. (FSDP2 is a different strategy, [`ModelParallelStrategy`](../05-fsdp2/02-usage.md#lightning).) Everything here is from the Lightning 2.6 source, `lightning/pytorch/strategies/fsdp.py`. Lightning was not run for these notes.
+
+```python
+import lightning as L
+from lightning.pytorch.strategies import FSDPStrategy
+
+trainer = L.Trainer(
+    accelerator="gpu", devices=4,
+    strategy=FSDPStrategy(
+        auto_wrap_policy={Block},                 # a set of classes: turned into ModuleWrapPolicy({Block})
+        sharding_strategy="FULL_SHARD",
+        state_dict_type="full",                   # or "sharded"
+    ),
+)
+```
+
+What the strategy does, in the order it happens:
+
+```text
+trainer.fit(lit_model)
+  setup_environment        init_process_group, one process per GPU
+  configure_model()        your hook, called inside enable_wrap(wrapper_cls=FSDP, <the strategy's arguments>)
+                             -> any wrap(layer) in it becomes an FSDP unit right there
+  _setup_model             if nothing is wrapped yet:
+                               model = FSDP(lit_model, cpu_offload, mixed_precision, sharding_strategy,
+                                            device_id=<this rank's GPU>, **kwargs)        # with your auto_wrap_policy
+                           if you already wrapped (wrap() or FSDP(...) in configure_model):
+                               the model is left as it is, and auto_wrap_policy is dropped with a warning
+  setup_optimizers         configure_optimizers(), AFTER the model is wrapped
+```
+
+| In plain PyTorch | In Lightning |
+|---|---|
+| `FSDP(model, auto_wrap_policy=ModuleWrapPolicy({Block}))` | `FSDPStrategy(auto_wrap_policy={Block})`. A policy object or callable is passed through unchanged |
+| `sharding_strategy=ShardingStrategy.FULL_SHARD` | `sharding_strategy="FULL_SHARD"` (a string or the enum) |
+| `mixed_precision=MixedPrecision(...)` | `mixed_precision=...`, or built from `Trainer(precision=...)`: `"bf16-mixed"` and `"bf16-true"` give `param_dtype = reduce_dtype = buffer_dtype = bfloat16`, the `"16-..."` ones `float16` |
+| `cpu_offload=CPUOffload(offload_params=True)` | `cpu_offload=True` |
+| `device_id=...` | set for you: this rank's GPU |
+| `use_orig_params` (default `False`) | **default `True`** |
+| any other `FSDP(...)` argument | `FSDPStrategy(..., **kwargs)` |
+| `wrap(...)` inside `with enable_wrap(...)` | `wrap(...)` inside `configure_model()` |
+| optimizer after wrapping | `configure_optimizers()` runs after wrapping |
+| `HYBRID_SHARD` with a 2D mesh | `device_mesh=(replicas, shards)` |
+| activation checkpointing per block | `activation_checkpointing_policy={Block}`: applied **after** wrapping |
+| `model.state_dict()` in the full or the sharded format | `state_dict_type="full"` or `"sharded"` |
+
+**Why Lightning sets `use_orig_params=True`.** The comment in the source: it "avoids the need for user to reference params in `configure_optimizers` via `self.trainer.model.parameters()` and enables support for multiple parameter groups". The wrapped model is `trainer.model`, not `self`. In `configure_optimizers` people write `self.parameters()`:
+
+| | `self.parameters()` in `configure_optimizers` |
+|---|---|
+| `use_orig_params=True` (Lightning's default) | works: the original parameters are still the model's parameters |
+| `use_orig_params=False` | the optimizer gets no flat parameter. Lightning checks for that and raises: "The optimizer does not seem to reference any FSDP parameters. HINT: ... `self.trainer.model.parameters()`" |
+
+**Two ways to wrap**, and how to recognise them in existing code:
+
+```python
+class LitNet(L.LightningModule):          # way 1: build in __init__, the strategy wraps with auto_wrap_policy
+    def __init__(self):
+        super().__init__()
+        self.model = Net()
+
+
+class LitNetSharded(L.LightningModule):   # way 2: build and mark the layers yourself
+    def __init__(self):
+        super().__init__()
+        self.model = None
+
+    def configure_model(self):            # older code calls this hook configure_sharded_model
+        if self.model is not None:
+            return
+        self.model = Net()
+        self.model.blocks = nn.ModuleList(wrap(block) for block in self.model.blocks)
+```
+
+- **Way 1** is the common one. The whole model exists on CPU in every process before it is wrapped.
+- **Way 2** shards each layer as it is created, which is the reason `configure_model` exists. `configure_sharded_model` is its old name: deprecated, and when it is overridden Lightning assumes you wrapped everything and does **not** wrap the root.
+
+**Checkpoints** (`state_dict_type`):
+
+| | `"full"` (the default) | `"sharded"` |
+|---|---|---|
+| What is saved | one normal `.ckpt` file, written by rank 0 | a **folder**: one shard file per rank (written with `torch.distributed.checkpoint`) plus `meta.pt` |
+| How | `FULL_STATE_DICT` with `rank0_only=True, offload_to_cpu=True`: the weights are gathered, and only rank 0 keeps them, in CPU memory | `SHARDED_STATE_DICT`: each rank saves its own shards |
+| Loads without FSDP | yes: an ordinary checkpoint | no |
+| Cost | rank 0 needs CPU memory for the whole model | none of that, but [it still gathers](./03-fsdp1-vs-fsdp2.md#state-dicts-why-fsdp2-needs-no-communication) to build the shards |
+
+- **Optimizer state** goes through `FSDP.optim_state_dict` when saving and `FSDP.optim_state_dict_to_load` when loading. They translate between the optimizer's own state (keyed by position, holding flat chunks) and a state keyed by parameter name.
+- **Loading is done by the strategy itself** in `load_checkpoint`, for both formats. That is why its `load_model_state_dict` and `load_optimizer_state_dict` are empty.
+
+Smaller things the strategy does that explain lines you will meet:
+
+- **`model_to_device` does nothing.** FSDP moves the model itself, through `device_id`.
+- **torchmetrics are moved by hand**, because FSDP only moves modules that have parameters.
+- **`HYBRID_SHARD` needs one of `auto_wrap_policy`, `process_group` or `device_mesh`**, or the constructor raises.
+- **Optimizers are thrown away and rebuilt** whenever the model is wrapped again (fit, then validate): the old ones point at parameters of the old wrapper.
 
 ---
 
