@@ -442,7 +442,7 @@ if rank == 0:
 
 - **`model.to(device)` before `fully_shard` needs the whole model to fit on one GPU.** For a model that only fits sharded, build it on the `meta` device. See [A model that does not fit on one GPU](./02-usage.md#a-model-that-does-not-fit-on-one-gpu).
 - **Calling `fully_shard` only on the root** gives no memory saving at the peak. See [Choosing the groups](#choosing-the-groups).
-- **`copy.deepcopy` does not work**, so make an EMA copy or a reference copy **before** `fully_shard`, or build it from the state dict.
+- **`copy.deepcopy` does not work on a sharded model.** For an EMA copy or a reference copy, build a second model and load the state dict into it.
 
   ```python
   import copy
@@ -455,6 +455,46 @@ if rank == 0:
           show("AssertionError:", e)
   # [rank 0] AssertionError: FSDP does not support deepcopy. Please use state dict for serialization.
   ```
+
+  The right way: build a **second sharded model** and copy the state dict into it. Here for an EMA (a running average of the weights):
+
+  ```python
+  model = sharded_net()
+  ema = sharded_net()                      # a second model, built and sharded the same way
+  ema.load_state_dict(model.state_dict())  # shard to shard
+  ema.requires_grad_(False)
+
+
+  @torch.no_grad()
+  def update_ema(ema, model, decay=0.999):
+      for e, p in zip(ema.parameters(), model.parameters()):
+          e.mul_(decay).add_(p.detach(), alpha=1 - decay)  # every rank updates its own shard
+
+
+  # in the training loop, after optimizer.step():
+  update_ema(ema, model)
+  ```
+
+  - **The copy is sharded too**: it costs a quarter of the model per rank, not a full model.
+  - **The update sends nothing.** Both models are cut the same way, so each rank averages its own piece (0 `all_gather`s, counted).
+  - **Use it like any FSDP model**: `ema(x)` under `torch.no_grad()` for evaluation, and save it with DCP next to the model.
+  - "Built the same way" means the same `fully_shard` calls on the same mesh. For a big model, build the second one on the [`meta` device](./02-usage.md#a-model-that-does-not-fit-on-one-gpu) too.
+
+  For a small model there is a shortcut: `copy.deepcopy` the plain model **before** `fully_shard`, then shard both:
+
+  ```python
+  import copy
+
+  torch.manual_seed(0)
+  model = Net().to(device)
+  ema = copy.deepcopy(model)  # fine: nothing is sharded yet
+  for m in (model, ema):
+      for block in m.blocks:
+          fully_shard(block, mesh=mesh)
+      fully_shard(m, mesh=mesh)
+  ```
+
+  Both ways were run on 4 CPU processes: the EMA weights matched `decay * old + (1 - decay) * new`.
 
 - **Only `forward()` gathers the weights.** A model called through another method, such as `generate` or `encode`, runs with sharded weights and fails. Register the method:
 
