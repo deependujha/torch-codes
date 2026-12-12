@@ -233,24 +233,42 @@ show(f"largest weight difference after 30 steps: {diff:.1e}")
 
 ## Gradient clipping
 
-Clipping needs the norm over **all** gradients of **all** ranks. Since the gradients are `DTensor`s, the normal function does that:
+Clipping scales all gradients down when their total norm is above `max_norm`. Under FSDP every rank holds only a piece of each gradient, so no rank can compute that norm alone: it is the norm over **all** pieces on **all** ranks.
+
+Nothing special is needed. The gradients are `DTensor`s, so the normal `clip_grad_norm_` computes the global norm. It goes where it always goes, between `backward()` and `optimizer.step()`.
 
 ```python
+from torch.nn.utils import clip_grad_norm_, get_total_norm
+
 model = sharded_net()
 x, y = make_batch(0)
 F.cross_entropy(model(x), y).backward()
 
-norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
-norm_after = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1e9)
-show(f"norm before clipping: {norm.item():.4f} | after: {norm_after.item():.4f} | returned as: {type(norm).__name__} {norm.placements}")
-# [rank 0] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
-# [rank 1] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
-# [rank 2] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
-# [rank 3] norm before clipping: 1.5597 | after: 0.5000 | returned as: DTensor (Replicate(),)
+# what one rank can see alone: the norm of its own pieces of the gradients
+local_norm = get_total_norm([p.grad.to_local() for p in model.parameters()])
+
+# the normal function. It returns the norm BEFORE clipping
+norm = clip_grad_norm_(model.parameters(), max_norm=0.5)
+
+# measure again, to see what the clipping did
+norm_after = get_total_norm([p.grad for p in model.parameters()])
+
+show(f"norm of my pieces: {local_norm.item():.4f} | global norm: {norm.item():.4f} | after clipping: {norm_after.item():.4f}")
+if rank == 0:
+    show("returned as:", type(norm).__name__, norm.placements)
+# [rank 0] norm of my pieces: 0.7027 | global norm: 1.5597 | after clipping: 0.5000
+# [rank 0] returned as: DTensor (Replicate(),)
+# [rank 1] norm of my pieces: 0.8393 | global norm: 1.5597 | after clipping: 0.5000
+# [rank 2] norm of my pieces: 0.8681 | global norm: 1.5597 | after clipping: 0.5000
+# [rank 3] norm of my pieces: 0.6934 | global norm: 1.5597 | after clipping: 0.5000
 ```
 
-- Every rank gets the same number: it is the global norm, computed with a communication step.
-- The return value is a replicated `DTensor`, not a float. Use `.item()` to log it.
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+- **The norm of a rank's own pieces is different on every rank**, and none of them is the number to clip by.
+- **The global norm is the same on every rank**: 1.5597, which is the four local norms combined, \\( \\sqrt{0.7027^2 + 0.8393^2 + 0.8681^2 + 0.6934^2} \\). Computing it takes a communication step, so `clip_grad_norm_` is a collective: call it on every rank.
+- **After clipping the global norm is `max_norm`**: 0.5. Every rank scaled its pieces by the same factor.
+- **The return value is a replicated `DTensor`, not a float.** `.item()` gives the number for a log. That is safe here because the placement is `Replicate()`, see [printing a DTensor](../02-device-mesh-and-dtensor.md#printing-and-logging).
 
 ---
 
