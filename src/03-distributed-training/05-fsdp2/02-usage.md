@@ -274,7 +274,38 @@ Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
 ## Mixed precision
 
-`MixedPrecisionPolicy` casts the weights when they are gathered. The stored shards keep their original dtype.
+On one GPU, mixed precision is [`torch.autocast`](../../02-training-techniques/01-mixed-precision.md): a context manager around the forward that picks a 16-bit dtype for each operation. Under FSDP2 there is a second way, built into `fully_shard`: a `MixedPrecisionPolicy`, passed as `mp_policy`. It casts the **weights** when they are gathered, so the `all_gather` itself is sent in 16 bits.
+
+```python
+from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
+
+policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)  # the usual choice
+for block in model.blocks:
+    fully_shard(block, mp_policy=policy)
+fully_shard(model, mp_policy=policy)
+```
+
+- **Pass the same policy to every `fully_shard` call**, as `sharded_net(mp_policy=policy)` does below. A group without it stays in `float32`.
+- **`param_dtype=torch.bfloat16, reduce_dtype=torch.float32`** is what the [PyTorch FSDP2 tutorial](https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html) uses: compute and send the weights in `bfloat16`, average the gradients in full precision.
+- **No `torch.autocast` and no `GradScaler` are needed with it.** `bfloat16` has the same range as `float32`, so the gradients do not underflow.
+- Reference: [`MixedPrecisionPolicy` in the `fully_shard` docs (2.15)](https://docs.pytorch.org/docs/2.15/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.MixedPrecisionPolicy).
+
+> [!IMPORTANT]
+> **The policy never changes what is stored.** Whatever `param_dtype` and `reduce_dtype` are, each rank's shards of the weights, of the gradients and of the optimizer state stay in the model's own dtype: `float32`, unless you cast the model yourself before `fully_shard`. `param_dtype` is only the dtype of the **gathered** weights, the temporary full copy a block computes with. So `model.state_dict()` and every checkpoint hold `float32` weights, and the optimizer steps in `float32`.
+
+| | Policy decides it | With `param_dtype=bfloat16` |
+|---|---|---|
+| gathered weights, used to compute (temporary) | `param_dtype` | `bfloat16` |
+| gradients while they are sent and averaged (temporary) | `reduce_dtype` | `float32`, or `bfloat16` if you set that |
+| shard of the weights (stored), and so `model.state_dict()` | no | `float32` |
+| shard of the gradients, `p.grad` (stored) | no | `float32` |
+| optimizer state (stored) | no | `float32` |
+
+Checked for no policy, for `reduce_dtype=torch.float32` and for `reduce_dtype=torch.bfloat16` (4 CPU processes, torch 2.15): the stored shard, the gradient shard, every entry of `model.state_dict()` and AdamW's state were `float32` in all three.
+
+### What the policy does
+
+One step, looking at the dtypes inside a block:
 
 ```python
 policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
@@ -297,19 +328,134 @@ if rank == 0:
 # [rank 0] logits: torch.bfloat16 | stored shard: torch.float32 | gradient shard: torch.float32
 ```
 
-| Field | Meaning |
-|---|---|
-| `param_dtype` | dtype of the gathered weights, so of the forward and backward computation. Also the dtype of the `all_gather`, which makes it half as large. Floating-point inputs of the module are cast to it. |
-| `reduce_dtype` | dtype in which gradients are reduced. `float32` here, to average in full precision. |
-| `output_dtype` | cast the module's output to this dtype. |
-| `cast_forward_inputs` | cast the inputs to `param_dtype` (default `True`). |
-
+- **Inside the block everything is `bfloat16`**: the gathered weight, the input (cast by FSDP), the output.
+- **What is stored stays `float32`**: the rank's shard of the weight, and its shard of the gradient. The optimizer works on these.
 - **No extra copy is needed.** The optimizer needs full-precision weights. FSDP has them anyway, as shards, so the low-precision weights only exist while a block is gathered.
 - **The loss.** The logits come out in `bfloat16`. Cast them with `.float()` before the loss, as with autocast.
-- **Different from autocast.** `torch.autocast` picks a dtype per operation. This casts at module boundaries: everything inside the module runs in `param_dtype`.
+
+### The fields
+
+`MixedPrecisionPolicy()` with no arguments casts nothing. That is the default of `fully_shard`.
+
+| Field | Default | Meaning | Usual value |
+|---|---|---|---|
+| `param_dtype` | `None`: keep the original dtype | dtype of the gathered weights, so of the forward and backward computation. Also the dtype of the `all_gather`, which makes it half as large. Floating-point inputs of the module are cast to it. | `torch.bfloat16` |
+| `reduce_dtype` | `None`: the parameter's own dtype | dtype in which gradients are sent and averaged (`reduce_scatter`, and the `all_reduce` of HSDP). | `torch.float32` |
+| `output_dtype` | `None`: no cast | cast the module's floating-point outputs to this dtype. For models where different modules have different policies. | leave it |
+| `cast_forward_inputs` | `True` | cast the module's floating-point inputs to `param_dtype`. | leave it |
+| `param_dtype_override_fn` | `None` | keyword-only. A function called once per parameter that can keep single parameters in their original dtype: return the parameter's own dtype to keep it, `None` to use `param_dtype`. It must return the same on every rank. | leave it |
+
+The first two are the ones to set. The last three are from the docstring, not run here.
 
 > [!NOTE]
 > Changed in torch 2.15: with `reduce_dtype=None`, gradients used to be reduced in `param_dtype`. They are now reduced in the parameter's own dtype (`float32` for `float32` weights). Set `reduce_dtype` explicitly and the version does not matter. (From the `MixedPrecisionPolicy` docstring.)
+
+### `MixedPrecisionPolicy` or `torch.autocast`?
+
+Both work under FSDP2, alone or together. The same step four ways, noting the dtype of every part:
+
+```python
+def dtypes_in_one_step(model, autocast):
+    """Run one training step and note the dtype of everything that matters."""
+    seen = {}
+    real = (dist.all_gather_single, dist.reduce_scatter_single)
+
+    def all_gather_single(output_tensor, input_tensor, **kwargs):
+        seen.setdefault("all_gather", input_tensor.dtype)
+        return real[0](output_tensor, input_tensor, **kwargs)
+
+    def reduce_scatter_single(output, input, **kwargs):
+        seen.setdefault("reduce_scatter", input.dtype)
+        return real[1](output=output, input=input, **kwargs)
+
+    dist.all_gather_single, dist.reduce_scatter_single = all_gather_single, reduce_scatter_single
+    fc1 = model.blocks[0].fc1
+    hook = fc1.register_forward_hook(lambda module, args, out: seen.update(weight=module.weight.dtype, activation=out.dtype))
+
+    x, y = make_batch(0)
+    with torch.autocast(device_type=x.device.type, dtype=torch.bfloat16, enabled=autocast):
+        logits = model(x)
+        loss = F.cross_entropy(logits.float(), y)
+    loss.backward()
+
+    hook.remove()
+    dist.all_gather_single, dist.reduce_scatter_single = real
+    seen.update(stored=fc1.weight.dtype, grad=fc1.weight.grad.dtype)
+    return seen, loss.item()
+
+
+policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
+runs = {
+    "neither": dtypes_in_one_step(sharded_net(), autocast=False),
+    "autocast only": dtypes_in_one_step(sharded_net(), autocast=True),
+    "mp_policy only": dtypes_in_one_step(sharded_net(mp_policy=policy), autocast=False),
+    "both": dtypes_in_one_step(sharded_net(mp_policy=policy), autocast=True),
+}
+
+if rank == 0:
+    columns = ["all_gather", "weight", "activation", "reduce_scatter", "grad", "stored"]
+    show(f"{'':15s}" + "".join(f"{c:>15s}" for c in columns) + f"{'loss':>9s}")
+    for name, (seen, loss) in runs.items():
+        show(f"{name:15s}" + "".join(f"{str(seen[c]).removeprefix('torch.'):>15s}" for c in columns) + f"{loss:9.4f}")
+# [rank 0]                     all_gather         weight     activation reduce_scatter           grad         stored     loss
+# [rank 0] neither                float32        float32        float32        float32        float32        float32   1.5447
+# [rank 0] autocast only          float32        float32       bfloat16        float32        float32        float32   1.5448
+# [rank 0] mp_policy only        bfloat16       bfloat16       bfloat16        float32        float32        float32   1.5448
+# [rank 0] both                  bfloat16       bfloat16       bfloat16        float32        float32        float32   1.5448
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+- **`torch.autocast` alone works, with no change to the loop you know.** The activations are `bfloat16`. But the weights are gathered and sent in `float32`: the `all_gather` is as large as without mixed precision.
+- **`mp_policy` alone gives `bfloat16` activations too, and halves the `all_gather`.** The gathered weights also take half the memory. This is what FSDP adds.
+- **Both together** show the same dtypes here as the policy alone.
+- **The gradients are sent in `float32` in every row**: without a policy that is the weights' own dtype, with one it is `reduce_dtype=torch.float32`.
+
+| | `torch.autocast` | `MixedPrecisionPolicy` |
+|---|---|---|
+| What it is | a context manager around the forward | an argument of `fully_shard` |
+| Where it casts | at each operation: it picks the dtype per op and keeps the sensitive ones in `float32` | at the edges of a module: the weights when they are gathered, the inputs when the module is entered. Everything inside runs in `param_dtype` |
+| Weights in the forward | `float32`, cast inside the ops that run in 16 bits | `param_dtype` |
+| Size of the `all_gather` | full | half |
+| Gathered weights in memory | full | half |
+| Changes to the loop | wrap the forward and the loss | none, but cast the logits with `.float()` before the loss |
+
+- **Use the policy.** It saves what `autocast` saves and also halves the `all_gather`s, the communication FSDP adds to a step. The tutorial linked above lists this as its advantage over `torch.amp`.
+- **Adding `autocast` on top** keeps its per-operation choices for the ops it treats as sensitive. Whether that is needed depends on the model. It was not compared for these notes.
+- **`float16` instead of `bfloat16`** needs loss scaling, as on one GPU: a [`GradScaler`](../../02-training-techniques/01-mixed-precision.md) around the optimizer step. Not run with FSDP2 for these notes. Prefer `bfloat16` when the GPU supports it.
+- **`autocast` with `torch.no_grad()`, and with [activation checkpointing](../../02-training-techniques/04-activation-checkpointing/intro.md) (`use_reentrant=False`)**, both ran correctly under `fully_shard` here (CPU, torch 2.15): the activations were `bfloat16` in the forward and again when the checkpointed block was recomputed in backward. The policy gave the same.
+
+### A different policy per module
+
+The policy belongs to one `fully_shard` call, so every group can have its own. `autocast` cannot do this without changing the model's code. Here block 1 stays in `float32` and the rest of the model runs in `bfloat16`:
+
+```python
+bf16 = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
+fp32 = MixedPrecisionPolicy(param_dtype=torch.float32)  # casts this module's inputs to float32
+
+torch.manual_seed(0)
+model = Net().to(device)
+for i, block in enumerate(model.blocks):
+    fully_shard(block, mesh=mesh, mp_policy=fp32 if i == 1 else bf16)  # block 1 stays in float32
+fully_shard(model, mesh=mesh, mp_policy=bf16)
+
+seen = []
+hooks = [block.fc1.register_forward_hook(
+    lambda module, args, out, i=i: seen.append(f"block {i}: {str(out.dtype).removeprefix('torch.')}"))
+    for i, block in enumerate(model.blocks)]
+
+x, y = make_batch(0)
+F.cross_entropy(model(x).float(), y).backward()
+if rank == 0:
+    show(" | ".join(seen))
+# [rank 0] block 0: bfloat16 | block 1: float32 | block 2: bfloat16 | block 3: bfloat16
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+- **Write `param_dtype=torch.float32`, not an empty policy.** Block 1 receives a `bfloat16` activation from block 0. With `param_dtype` set, FSDP casts the block's inputs to it. An empty `MixedPrecisionPolicy()` casts nothing, and a `float32` weight then meets a `bfloat16` input: `RuntimeError: mat1 and mat2 must have the same dtype, but got BFloat16 and Float` (also run).
+- **The way back needs nothing.** Block 2's policy casts its inputs to `bfloat16` again.
+- Use it for a module that is unstable in 16 bits, such as a final normalisation or an output layer.
 
 ---
 

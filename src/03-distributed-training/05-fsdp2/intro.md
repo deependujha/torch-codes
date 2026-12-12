@@ -32,7 +32,11 @@ Read the pages in order the first time: each one builds on the one before. After
 - [What happens to a parameter during a step](./02-usage.md#what-happens-to-a-parameter-during-a-step)
 - [The training loop](./02-usage.md#the-training-loop)
 - [Gradient clipping](./02-usage.md#gradient-clipping)
-- [Mixed precision](./02-usage.md#mixed-precision): `MixedPrecisionPolicy`.
+- [Mixed precision](./02-usage.md#mixed-precision): `MixedPrecisionPolicy`, the import and the usual values.
+  - [What the policy does](./02-usage.md#what-the-policy-does): the dtypes inside a block and of what is stored.
+  - [The fields](./02-usage.md#the-fields): every field, its default and the usual value.
+  - [`MixedPrecisionPolicy` or `torch.autocast`?](./02-usage.md#mixedprecisionpolicy-or-torchautocast): both measured, and which to use.
+  - [A different policy per module](./02-usage.md#a-different-policy-per-module): one block in `float32`, the rest in `bfloat16`.
 - [Gradient accumulation](./02-usage.md#gradient-accumulation): `set_requires_gradient_sync`.
 - [Evaluation and inference](./02-usage.md#evaluation-and-inference): gather once and keep the weights.
 - [`FSDPModule` methods](./02-usage.md#fsdpmodule-methods): every method in one table.
