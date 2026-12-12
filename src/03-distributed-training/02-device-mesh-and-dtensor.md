@@ -541,7 +541,9 @@ What to use for what:
 | who holds which rows and columns | `visualize_sharding(dt)` | no |
 
 - **`print(dt)` on a real weight prints the whole local tensor.** For logs, print shapes and placements instead, as `describe` does.
-- **`.item()` on a `Partial` gives this rank's share, not the value**: 5.0 above, where the sum is 28.0. Call `full_tensor()` first.
+- **`.item()` is ordinary PyTorch, not a DTensor feature.** It turns a tensor with exactly one element into a Python number. In `total.full_tensor().item()` the DTensor work is done by `full_tensor()`, which returns a normal tensor with one element (`total` is a sum), and `.item()` only takes the number out of it. The same for `x.to_local().tolist()`: `to_local()` returns a normal tensor.
+- **Called on a DTensor directly, `.item()` reads this rank's local tensor** and does not communicate. So it is right only when every placement is `Replicate()`. On a `Partial` it gives this rank's share, not the value: 5.0 above, where the sum is 28.0. Reductions such as `x.sum()` and `x.norm()` return a `Partial`, so this is the usual way to get it wrong, and nothing fails.
+- **When unsure, write `dt.full_tensor().item()`.** On a tensor that is already replicated, `full_tensor()` sends nothing (checked with `CommDebugMode`: 0 collectives, against 1 `all_reduce` for the `Partial` above).
 - **Gather before the `if`.** `full_tensor()` is a collective. Inside `if rank == 0:` it hangs the program.
 - **`visualize_sharding`** works for 1D and 2D tensors, prints once (on rank 0) and needs the `tabulate` package. On GPUs the cells read `cuda:0`, `cuda:1`, ...
 
