@@ -2,7 +2,7 @@
 
 When DDP gives a speedup and when it does not, the tools for the common special cases, and the list of things that go wrong.
 
-Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. One snippet ran on CPU instead and says so.
+Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Two snippets ran on CPU instead and say so.
 
 ---
 
@@ -328,6 +328,116 @@ Reproduced here in plain PyTorch, with a module that calls `backward()` inside i
 
 ---
 
+## `gradient_as_bucket_view`
+
+`DDP(model, gradient_as_bucket_view=True)` makes DDP hold every gradient once instead of twice. It saves memory equal to the size of the gradients, which is the size of the model.
+
+### Why the gradients exist twice
+
+DDP sends the gradients in [buckets](./01-how-it-works.md#when-the-gradients-are-sent): one flat tensor per bucket, holding the gradients of several parameters back to back. By default a bucket is a **second copy**:
+
+```text
+gradient_as_bucket_view=False (default)       gradient_as_bucket_view=True
+
+backward writes p.grad                        backward writes p.grad
+copy p.grad into the bucket                   copy p.grad into the bucket, then p.grad becomes a view of the bucket
+all_reduce the bucket                         all_reduce the bucket
+copy the bucket back into p.grad              (nothing: p.grad already is the bucket)
+
+kept until the next step:                     kept until the next step:
+  p.grad and the bucket                         the bucket only
+```
+
+The steps are how DDP's reducer works as described in its docstrings. The reducer itself is compiled C++ and was not read for these notes. What was run is the snippet below.
+
+With `True`, `p.grad` is a **view**: a tensor with no memory of its own that points at a part of the bucket. The `all_reduce` writes the averaged gradient into the bucket, so `p.grad` shows it with no copy back.
+
+<img src="images/ddp_gradient_as_bucket_view.svg" alt="Two panels for one rank. Left, gradient_as_bucket_view=False: four separate gradient tensors of 128, 16, 64 and 4 numbers, and below them a bucket with the same four parts, with arrows copying in both directions. Memory: 212 plus 212 numbers. Right, gradient_as_bucket_view=True: only the bucket exists, and the four gradients point into it as views. Memory: 212 numbers." style="background: #fff; padding: 8px; border-radius: 6px;">
+
+*Image: own diagram.*
+
+### Seeing it
+
+The model has 4 parameters with 128 + 16 + 64 + 4 = 212 numbers, which fit in one bucket. After two training steps, look at where each `.grad` lives:
+
+```python
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+
+def grads_after_two_steps(**ddp_kwargs):
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 4)).to(device)
+    ddp_model = DDP(model, **ddp_kwargs)
+    optimizer = torch.optim.SGD(ddp_model.parameters(), lr=0.1)
+    x = torch.randn(8, 8, device=device)
+    for _ in range(2):
+        optimizer.zero_grad()
+        ddp_model(x).sum().backward()
+        optimizer.step()
+    return [p.grad for p in model.parameters()]
+
+
+for flag in (False, True):
+    grads = grads_after_two_steps(gradient_as_bucket_view=flag)
+    views = sum(g._base is not None for g in grads)
+    storages = {g.untyped_storage().data_ptr() for g in grads}
+    sizes = sorted({g.untyped_storage().nbytes() // 4 for g in grads})
+    if rank == 0:
+        show(f"gradient_as_bucket_view={flag}: {len(grads)} gradients, {views} are views, in {len(storages)} piece(s) of memory of", sizes, "numbers")
+
+try:
+    grads[0].detach_()
+except RuntimeError as e:
+    if rank == 0:
+        show("detach_() on such a gradient: RuntimeError:", str(e)[:80])
+# [rank 0] gradient_as_bucket_view=False: 4 gradients, 0 are views, in 4 piece(s) of memory of [4, 16, 64, 128] numbers
+# [rank 0] gradient_as_bucket_view=True: 4 gradients, 4 are views, in 1 piece(s) of memory of [212] numbers
+# [rank 0] detach_() on such a gradient: RuntimeError: Can't detach views in-place. Use detach() instead. If you are using DistributedD
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+- **`False`: four separate tensors**, one per parameter. The bucket is a fifth one that this snippet cannot see.
+- **`True`: all four gradients are views into one piece of memory of 212 numbers.** That piece is the bucket.
+- **`g._base is not None`** is how to tell a view from a tensor that owns its memory.
+- **The training loop does not change.** `zero_grad()`, `backward()`, `optimizer.step()` and gradient clipping all work as before (clipping was also run, not shown).
+
+### What it saves, measured
+
+A 403M-parameter model (1.50 GiB of weights) with AdamW on 4 T4s. The run is part of the [FSDP2 memory benchmark](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp), where the script is.
+
+| | Peak memory per GPU | Time per step |
+|---|---|---|
+| `DDP(model)` | 9.00 GiB | 693 ms |
+| `DDP(model, gradient_as_bucket_view=True)` | 7.50 GiB | 679 ms |
+
+- **1.50 GiB less: exactly the size of the gradients**, as the docstring says.
+- **About 2% faster in this run.** The copy from the bucket back into `.grad` is gone. A difference this small can also be noise.
+- **7.50 GiB is still above the floor of 6.0 GiB** (weights + gradients + two AdamW tensors = 4x the model). Where the other 1.5 GiB goes was not looked into for these notes.
+
+### Pros and cons
+
+| For | Against |
+|---|---|
+| Saves memory equal to all the gradients: 1x the model | `grad.detach_()` raises. A view cannot be detached in place |
+| Saves the copy from the bucket back into `.grad` | Gradients of one bucket share one piece of memory. Keeping a reference to one `.grad` keeps the whole bucket alive |
+| No change to the training loop | |
+
+Details:
+
+- **Only very old code calls `detach_()` on a gradient.** `optimizer.zero_grad()` and `model.zero_grad()` do not: they ran fine above.
+- **`zero_grad()` sets `.grad` to `None` by default**, which drops the view. At the next backward, autograd makes a new gradient tensor, and DDP copies it into the bucket and turns `.grad` into a view again. So the copy **into** the bucket stays, and the memory saving stays too, because the new tensor only lives for a moment. With `zero_grad(set_to_none=False)` the view survives and backward writes straight into the bucket. (From the docstring of `batched_grad_copy`, not measured here.)
+- **The docstring says the gradients are views "after the first iteration"**, so measure the memory from the second step on. In the run above they were already views after the first step.
+- **It does not change what is sent or the result.** The same buckets, the same `all_reduce`, the same gradients.
+
+> [!TIP]
+> Turn it on when DDP is close to the memory limit. It is the cheapest memory saving DDP has: one argument and no change to the loop. It does not change what DDP is: every rank still holds the full weights, gradients and optimizer state. When that does not fit, the answer is [FSDP2](../05-fsdp2/intro.md).
+
+Related: `lazy_bucket_allocation=True` (see the [table below](#constructor-arguments)) attacks the same memory from the other side: it frees the buckets after backward instead of keeping them (from the docstring, not run here).
+
+---
+
 ## Constructor arguments
 
 From the 2.15 docstring. The first group is the one that matters in practice.
@@ -337,7 +447,7 @@ From the 2.15 docstring. The first group is the one that matters in practice.
 | `find_unused_parameters` | `False` | see [above](#unused-parameters) |
 | `static_graph` | `False` | promise that the graph and the used parameters never change. See [above](#static_graph) |
 | `bucket_cap_mb` | 25 | size of a gradient bucket in MiB. See [the buckets](./01-how-it-works.md#when-the-gradients-are-sent) |
-| `gradient_as_bucket_view` | `False` | make `.grad` a view into the bucket instead of a copy. Saves memory equal to the size of the gradients |
+| `gradient_as_bucket_view` | `False` | make `.grad` a view into the bucket instead of a copy. Saves memory equal to the size of the gradients. See [above](#gradient_as_bucket_view) |
 | `process_group` | the world | sync only inside this group |
 | `init_sync` | `True` | send rank 0's weights to everyone in the constructor. With `False` you must guarantee equal weights yourself |
 | `forward_sync_buffers` | `True` | send rank 0's buffers at every forward, [in eval mode too](#during-evaluation). With `False` nothing ever syncs the buffers. Replaces `broadcast_buffers`, deprecated since 2.13 |
@@ -359,4 +469,4 @@ From the 2.15 docstring. The first group is the one that matters in practice.
 - **Activation checkpointing:** use `use_reentrant=False`, which works with DDP without limits. The old reentrant version only works without unused parameters and with each layer checkpointed once. ([Activation checkpointing notes](../../02-training-techniques/04-activation-checkpointing/intro.md).)
 - **When one rank crashes, the others are killed.** The real error is in the output of the rank that failed first. `torchrun` prints it under "Root Cause".
 - **DDP is not `nn.DataParallel`.** That older class uses one process and threads, and is slower. Use DDP even on a single machine.
-- **It does not save memory.** Every rank has the full model, gradients and optimizer state, plus the buckets. For that, see [FSDP2](../05-fsdp2/intro.md), where both are [measured side by side](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp).
+- **It does not save memory.** Every rank has the full model, gradients and optimizer state, plus the buckets (a second copy of the gradients, unless [`gradient_as_bucket_view=True`](#gradient_as_bucket_view)). For that, see [FSDP2](../05-fsdp2/intro.md), where both are [measured side by side](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp).

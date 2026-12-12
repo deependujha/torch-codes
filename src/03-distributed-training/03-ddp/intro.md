@@ -61,5 +61,10 @@ Read the pages in order the first time. After that, use this index to jump to a 
   - [What it gives](./04-gotchas-and-tuning.md#what-it-gives)
   - [How the first step works](./04-gotchas-and-tuning.md#how-the-first-step-works)
   - [When backward runs inside forward](./04-gotchas-and-tuning.md#when-backward-runs-inside-forward): the Lightning manual optimization bug.
+- [`gradient_as_bucket_view`](./04-gotchas-and-tuning.md#gradient_as_bucket_view): keep every gradient once instead of twice.
+  - [Why the gradients exist twice](./04-gotchas-and-tuning.md#why-the-gradients-exist-twice): `.grad` and the bucket.
+  - [Seeing it](./04-gotchas-and-tuning.md#seeing-it): the gradients as views into one bucket.
+  - [What it saves, measured](./04-gotchas-and-tuning.md#what-it-saves-measured): 9.00 GiB against 7.50 GiB.
+  - [Pros and cons](./04-gotchas-and-tuning.md#pros-and-cons)
 - [Constructor arguments](./04-gotchas-and-tuning.md#constructor-arguments): every `DDP(...)` argument in one table.
 - [Gotchas](./04-gotchas-and-tuning.md#gotchas): the list of things that go wrong.

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 348" width="780" height="348" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>
+<rect width="780" height="348" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" fill="#191919" text-anchor="start" font-weight="bold">DDP on one rank: where the gradients live (212 numbers, one bucket)</text>
+<text x="24" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">gradient_as_bucket_view=False (default)</text>
+<text x="24" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">every gradient exists twice: copied into the bucket, and back</text>
+<rect x="24" y="116" width="146" height="34" rx="5" fill="#6a4ce2" fill-opacity="0.22" stroke="#6a4ce2" stroke-width="1.4"/>
+<text x="97.0" y="137" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">128</text>
+<rect x="174" y="116" width="52" height="34" rx="5" fill="#ee7fac" fill-opacity="0.22" stroke="#ee7fac" stroke-width="1.4"/>
+<text x="200.0" y="137" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">16</text>
+<rect x="230" y="116" width="92" height="34" rx="5" fill="#008a17" fill-opacity="0.22" stroke="#008a17" stroke-width="1.4"/>
+<text x="276.0" y="137" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">64</text>
+<rect x="326" y="116" width="40" height="34" rx="5" fill="#ec4647" fill-opacity="0.22" stroke="#ec4647" stroke-width="1.4"/>
+<text x="346.0" y="137" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">4</text>
+<text x="24" y="108" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">.grad of each parameter: 4 separate tensors</text>
+<text x="97.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">0.weight</text>
+<text x="200.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">0.bias</text>
+<text x="276.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">2.weight</text>
+<text x="346.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">2.bias</text>
+<rect x="24" y="222" width="146" height="34" rx="5" fill="#6a4ce2" fill-opacity="0.22" stroke="#6a4ce2" stroke-width="1.4"/>
+<text x="97.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">128</text>
+<rect x="174" y="222" width="52" height="34" rx="5" fill="#ee7fac" fill-opacity="0.22" stroke="#ee7fac" stroke-width="1.4"/>
+<text x="200.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">16</text>
+<rect x="230" y="222" width="92" height="34" rx="5" fill="#008a17" fill-opacity="0.22" stroke="#008a17" stroke-width="1.4"/>
+<text x="276.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">64</text>
+<rect x="326" y="222" width="40" height="34" rx="5" fill="#ec4647" fill-opacity="0.22" stroke="#ec4647" stroke-width="1.4"/>
+<text x="346.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">4</text>
+<text x="24" y="274" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">the bucket: one tensor, sent with all_reduce</text>
+<line x1="90.0" y1="174" x2="90.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="104.0" y1="212" x2="104.0" y2="174" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="193.0" y1="174" x2="193.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="207.0" y1="212" x2="207.0" y2="174" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="269.0" y1="174" x2="269.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="283.0" y1="212" x2="283.0" y2="174" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="339.0" y1="174" x2="339.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<line x1="353.0" y1="212" x2="353.0" y2="174" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" marker-end="url(#ah)"/>
+<text x="24" y="304" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">memory: 212 + 212 numbers</text>
+<line x1="402" y1="50" x2="402" y2="310" stroke="#b5b5b5" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="420" y="62" font-size="14" fill="#191919" text-anchor="start" font-weight="bold">gradient_as_bucket_view=True</text>
+<text x="420" y="80" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">every gradient is a view into the bucket: no copy</text>
+<text x="420" y="108" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">.grad of each parameter: no memory of its own</text>
+<text x="493.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">0.weight</text>
+<text x="596.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">0.bias</text>
+<text x="672.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">2.weight</text>
+<text x="742.0" y="166" font-size="10.5" fill="#666666" text-anchor="middle" font-weight="normal">2.bias</text>
+<rect x="420" y="222" width="146" height="34" rx="5" fill="#6a4ce2" fill-opacity="0.22" stroke="#6a4ce2" stroke-width="1.4"/>
+<text x="493.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">128</text>
+<rect x="570" y="222" width="52" height="34" rx="5" fill="#ee7fac" fill-opacity="0.22" stroke="#ee7fac" stroke-width="1.4"/>
+<text x="596.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">16</text>
+<rect x="626" y="222" width="92" height="34" rx="5" fill="#008a17" fill-opacity="0.22" stroke="#008a17" stroke-width="1.4"/>
+<text x="672.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">64</text>
+<rect x="722" y="222" width="40" height="34" rx="5" fill="#ec4647" fill-opacity="0.22" stroke="#ec4647" stroke-width="1.4"/>
+<text x="742.0" y="243" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">4</text>
+<text x="420" y="274" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">the bucket: one tensor, sent with all_reduce</text>
+<line x1="493.0" y1="174" x2="493.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<line x1="596.0" y1="174" x2="596.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<line x1="672.0" y1="174" x2="672.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<line x1="742.0" y1="174" x2="742.0" y2="212" stroke="#8a8a8a" stroke-width="1.5" stroke-opacity="1.0" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="420" y="304" font-size="12.5" fill="#191919" text-anchor="start" font-weight="normal">memory: 212 numbers</text>
+<text x="20" y="334" font-size="12.5" fill="#666666" text-anchor="start" font-weight="normal">The numbers are the sizes of the four parameters of the snippet's model. The all_reduce writes the averaged gradient into the bucket.</text>
+</svg>

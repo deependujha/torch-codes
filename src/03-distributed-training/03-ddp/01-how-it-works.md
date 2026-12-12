@@ -274,7 +274,7 @@ if rank == 0:
 | every backward | all gradients, in buckets | `all_reduce` (average) |
 | every forward | buffers of rank 0 | `broadcast` |
 
-Every rank holds a **full** copy of everything: the weights, the gradients, the optimizer state, plus the buckets used for sending. DDP does not make a model fit that did not fit before. (Measured next to FSDP in [FSDP2: How It Works](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp).)
+Every rank holds a **full** copy of everything: the weights, the gradients, the optimizer state, plus the buckets used for sending (a second copy of the gradients, unless [`gradient_as_bucket_view=True`](./04-gotchas-and-tuning.md#gradient_as_bucket_view)). DDP does not make a model fit that did not fit before. (Measured next to FSDP in [FSDP2: How It Works](../05-fsdp2/01-how-it-works.md#measured-memory-against-ddp).)
 
 In the words of the [DTensor page](../02-device-mesh-and-dtensor.md#redistribute): the weights are `Replicate`, the local gradients are `Partial`, and each step turns `Partial` into `Replicate` with an `all_reduce`. FSDP changes the first of these to `Shard`, which is where the memory saving comes from: [FSDP2](../05-fsdp2/intro.md).
 

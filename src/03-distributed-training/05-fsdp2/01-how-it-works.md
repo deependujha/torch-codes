@@ -199,7 +199,7 @@ Reading it from the top:
 
 Two things to notice:
 
-- **The root group behaves differently.** It is gathered once at the start and is not gathered again in backward: it stays in memory for the whole step. That is the default for the root (`reshard_after_forward=False`), because backward begins with it anyway.
+- **The root group behaves differently.** It is gathered once at the start and is not gathered again in backward: it stays in memory for the whole step. That is the default for the root ([`reshard_after_forward=False`](./04-tuning-and-gotchas.md#reshard_after_forward)), because backward begins with it anyway.
 - **Every other group is gathered twice per step**, once for forward and once for backward. This is the price of freeing it in between.
 
 ---
@@ -224,10 +224,10 @@ The same model and optimizer, trained with DDP and with FSDP2 on 4 GPUs. Every r
 
 Peak memory is `torch.cuda.max_memory_allocated()`: the most that was ever in use on a GPU.
 
-- **DDP needs 9.00 GiB**, six times the model. The 4x from the table at the top is the floor: 6.0 GiB. The rest is DDP's communication buffers. By default it keeps the gradients a second time in its buckets, which `gradient_as_bucket_view=True` avoids: 7.50 GiB.
+- **DDP needs 9.00 GiB**, six times the model. The 4x from the table at the top is the floor: 6.0 GiB. The rest is DDP's communication buffers. By default it keeps the gradients a second time in its buckets, which `gradient_as_bucket_view=True` avoids: 7.50 GiB. What that argument does, with its pros and cons, is in the [DDP notes](../03-ddp/04-gotchas-and-tuning.md#gradient_as_bucket_view).
 - **FSDP2 needs 1.96 GiB**, 4.6 times less. The stored pieces are a quarter of 6.0 GiB, so 1.50 GiB. The other 0.46 GiB is what is gathered at the peak: the full weights and gradients of the block in backward (0.125 GiB each), and the buffers of the collectives in flight.
 - **It is slower here: 910 ms per step against 693 ms.** Every block is gathered twice per step.
-- **`reshard_after_forward=False`: 2.84 GiB and 681 ms.** The full weights stay in memory from forward until backward is done with them. One gather per block is saved, and the step is as fast as DDP's at a third of DDP's memory. More on this knob on the [tuning page](./04-tuning-and-gotchas.md#keep-the-weights-between-forward-and-backward).
+- **`reshard_after_forward=False`: 2.84 GiB and 681 ms.** The full weights stay in memory from forward until backward is done with them. One gather per block is saved, and the step is as fast as DDP's at a third of DDP's memory. Everything about this knob (what it does to memory during a step, why it is not DDP, how it relates to ZeRO stage 2, when to use it) is on the [tuning page](./04-tuning-and-gotchas.md#reshard_after_forward).
 - **Root only: 4.19 GiB.** The whole model is one group, so all weights and all gradients are full at the same time. Most of the saving is gone. See [Groups](#groups).
 
 <details>
@@ -378,6 +378,6 @@ How to choose the groups is on the [tuning page](./04-tuning-and-gotchas.md#choo
 
 ## Where it comes from
 
-FSDP is PyTorch's version of an idea known as **ZeRO stage 3**, from the DeepSpeed paper [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054). The stages name what is sharded: optimizer state only (1), plus gradients (2), plus the weights themselves (3).
+FSDP is PyTorch's version of an idea known as **ZeRO stage 3**, from the DeepSpeed paper [ZeRO: Memory Optimizations Toward Training Trillion Parameter Models](https://arxiv.org/abs/1910.02054). The stages name what is sharded: optimizer state only (1), plus gradients (2), plus the weights themselves (3). FSDP's default is stage 3. With `reshard_after_forward=False` it behaves like stage 2 while a step computes: see [the comparison](./04-tuning-and-gotchas.md#is-false-the-same-as-ddp).
 
 Next: [Usage](./02-usage.md).

@@ -110,7 +110,7 @@ The arguments of `fully_shard`:
 |---|---|---|
 | `module` | | The module to turn into one group. A list of modules makes one group out of all of them. |
 | `mesh` | a 1D mesh over all ranks | Where to shard. 1D: plain FSDP. 2D: [HSDP](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard). |
-| `reshard_after_forward` | `None`: `True`, but `False` for the root | Free the full weights after forward (and gather again in backward), or keep them. See [tuning](./04-tuning-and-gotchas.md#keep-the-weights-between-forward-and-backward). |
+| `reshard_after_forward` | `None`: `True`, but `False` for the root | Free the full weights after forward (and gather again in backward), or keep them. See [tuning](./04-tuning-and-gotchas.md#reshard_after_forward). |
 | `mp_policy` | no casting | [Mixed precision](#mixed-precision). |
 | `offload_policy` | none | `CPUOffloadPolicy()` keeps the shards, gradients and optimizer state in CPU memory. |
 | `shard_placement_fn` | `None` | Shard a parameter on another dim than 0. See [other arguments](./04-tuning-and-gotchas.md#other-arguments). |

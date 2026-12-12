@@ -175,7 +175,7 @@ for strategy in (ShardingStrategy.FULL_SHARD, ShardingStrategy.SHARD_GRAD_OP, Sh
 # [rank 0] NO_SHARD       numbers stored on this rank: 134468 | {'all_gather': 0, 'reduce_scatter': 0, 'all_reduce': 5}
 ```
 
-- **`FULL_SHARD` and `SHARD_GRAD_OP`** both store a quarter of the model, 33,617 of 134,468 numbers. They differ in the gathers: 9 against 5. That is FSDP2's default against `reshard_after_forward=False`, with the [same counts](../05-fsdp2/04-tuning-and-gotchas.md#keep-the-weights-between-forward-and-backward).
+- **`FULL_SHARD` and `SHARD_GRAD_OP`** both store a quarter of the model, 33,617 of 134,468 numbers. They differ in the gathers: 9 against 5. That is FSDP2's default against `reshard_after_forward=False`, with the [same counts](../05-fsdp2/04-tuning-and-gotchas.md#what-changes-in-a-step).
 - **`NO_SHARD`** stores everything, and one `all_reduce` per unit replaces both other collectives. It also prints a `FutureWarning`: "The `NO_SHARD` sharding strategy is deprecated. If having issues, please use `DistributedDataParallel` instead."
 
 And `HYBRID_SHARD` on a 2 x 2 mesh:

@@ -6,7 +6,7 @@ The defaults free memory as aggressively as possible. Every knob on this page gi
 fully_shard(block, mesh=mesh, reshard_after_forward=False)  # keep the weights for backward: one all_gather less
 ```
 
-Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15. Everything on this page also runs on 4 CPU processes with `gloo`.
+Uses the [setup](./02-usage.md#setup-for-these-pages) from the usage page. Outputs: 4x Tesla T4 (`nccl`), torch 2.15, except the snippets that say they ran on CPU. Everything on this page also runs on 4 CPU processes with `gloo`.
 
 ---
 
@@ -35,9 +35,32 @@ def collectives_in_one_step(model):
 
 ---
 
-## Keep the weights between forward and backward
+## `reshard_after_forward`
 
-By default a block's weights are freed after its forward and gathered again for its backward. `reshard_after_forward=False` keeps them.
+To run a group, FSDP gathers its full weights (**unshard**). To **reshard** is to free those full weights again, so that only the rank's own piece is left. `reshard_after_forward` decides what happens to a group's full weights when its forward is done: free them right away and gather them a second time for backward, or keep them until backward has used them.
+
+```python
+fully_shard(block, mesh=mesh, reshard_after_forward=False)  # keep this block's weights until its backward is done
+```
+
+It is the main knob for trading memory against communication.
+
+### The values
+
+| `reshard_after_forward` | After the group's forward | In backward | Default for |
+|---|---|---|---|
+| `True` | the full weights are freed | gathered again, used, freed | every group but the root |
+| `False` | the full weights stay in memory | used without a gather, then freed | the root group |
+| an `int` | freed only partly: pieces over a smaller group of ranks are kept | gathered inside that smaller group | |
+| `None` (the default) | `True` for every group, `False` for the root | | |
+
+- **Backward needs the weights again.** The gradient of a layer's input is computed with the layer's weight, so every block's weights have to be there a second time. The only question is whether they waited in memory or are sent again.
+- **In both cases the weights are freed after backward.** Between two steps every rank holds only its shards, whatever the setting.
+- **The root is `False` by default** because backward usually starts with it: the root usually holds the output layer, which runs last in forward and first in backward. Freeing it would mean gathering it again at once.
+
+### What changes in a step
+
+Counting the collectives of one training step:
 
 ```python
 default = sharded_net()
@@ -64,13 +87,144 @@ The model has 4 blocks and a root group, so 5 groups:
 | `reshard_after_forward=False` | 5: every group once | **all** weights are full between forward and backward |
 | root only | 1 | the whole model, weights and gradients, at once |
 
-What it does to memory and time on a larger model is in the [measured table](./01-how-it-works.md#measured-memory-against-ddp).
+The memory side, on the same model. A parameter that is gathered is a plain tensor, and a sharded one is a `DTensor`, so the share of the model a rank holds in full can be read off at any moment of the step:
 
-| `reshard_after_forward` | Meaning |
-|---|---|
-| `True` | Free after forward, gather again in backward. The default for every group but the root. |
-| `False` | Keep until backward is done. The default for the root. |
-| an `int` | Free only partly: after forward, keep pieces over a smaller group of that many ranks, for example the GPUs of one machine. The backward gather then stays inside that group. It must divide the number of ranks, and be neither 1 nor all of them. |
+```python
+def full_share(model):
+    """How much of the model's weights this rank holds in full (gathered) right now."""
+    full = sum(p.numel() for p in model.parameters() if not isinstance(p, DTensor))
+    return f"{100 * full / sum(p.numel() for p in model.parameters()):.0f}%"
+
+
+def trace_one_step(model):
+    rows, handles = [], []
+
+    def watch(i, block):
+        def in_forward(module, args, output):  # runs inside the block's forward
+            rows.append((f"forward of block {i}", full_share(model)))
+
+        def after_forward(module, args, output):  # the hook on the output runs when backward reaches the block
+            output.register_hook(lambda grad: rows.append((f"backward of block {i}", full_share(model))))
+
+        handles.extend([block.fc2.register_forward_hook(in_forward), block.register_forward_hook(after_forward)])
+
+    for i, block in enumerate(model.blocks):
+        watch(i, block)
+    x, y = make_batch(0)
+    loss = F.cross_entropy(model(x), y)
+    rows.append(("forward done", full_share(model)))
+    loss.backward()
+    rows.append(("backward done", full_share(model)))
+    for handle in handles:
+        handle.remove()
+    return rows
+
+
+default = trace_one_step(sharded_net())
+keep = trace_one_step(sharded_net(reshard_after_forward=False))
+
+if rank == 0:
+    show(f"{'full weights held':20s} {'default':>8s} {'False':>8s}")
+    for (moment, a), (_, b) in zip(default, keep):
+        show(f"{moment:20s} {a:>8s} {b:>8s}")
+# [rank 0] full weights held     default    False
+# [rank 0] forward of block 0        26%      26%
+# [rank 0] forward of block 1        26%      51%
+# [rank 0] forward of block 2        26%      75%
+# [rank 0] forward of block 3        26%     100%
+# [rank 0] forward done               1%     100%
+# [rank 0] backward of block 3       26%     100%
+# [rank 0] backward of block 2       26%      75%
+# [rank 0] backward of block 1       26%      51%
+# [rank 0] backward of block 0       26%      26%
+# [rank 0] backward done              0%       0%
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+Each block is 25% of this model and the root group 1%.
+
+- **Default: never more than one block** (plus the root). After forward only the root is left: 1%.
+- **`False`: the weights pile up during forward.** When forward is done the rank holds the **whole model** in full, as a DDP rank does.
+- **`False` frees them block by block in backward**, not all at the end: 100%, 75%, 51%, 26%. A block's weights go as soon as its backward is done.
+- **Both end at 0%.** Nothing full is left for the optimizer step.
+
+<img src="images/fsdp2_reshard_after_forward_memory.svg" alt="Two bar charts of the share of the model's weights one rank holds in full during a training step. With reshard_after_forward=True, the default, the bar is 26 percent during the forward of each of the 4 blocks, 1 percent when forward is done, 26 percent during the backward of each block, and 0 at the end. With reshard_after_forward=False the bars grow during forward, 26, 51, 75, 100 percent, stay at 100 percent when forward is done, and fall during backward, 100, 75, 51, 26 percent, to 0 at the end." style="background: #fff; padding: 8px; border-radius: 6px;">
+
+*Image: own chart of the numbers above.*
+
+### Memory and time, measured
+
+On a 403M-parameter model (1.50 GiB of weights, 12 blocks) with AdamW on 4 T4s, from the [benchmark in How It Works](./01-how-it-works.md#measured-memory-against-ddp):
+
+| | Peak memory per GPU | Time per step |
+|---|---|---|
+| FSDP2, default | 1.96 GiB | 910 ms |
+| FSDP2, `reshard_after_forward=False` | 2.84 GiB | 681 ms |
+| DDP | 9.00 GiB | 693 ms |
+| DDP, `gradient_as_bucket_view=True` | 7.50 GiB | 679 ms |
+
+- **`False` costs 0.88 GiB more** than the default, and makes the step 25% faster: 12 fewer `all_gather`s per step, one per block.
+- **Where 2.84 GiB comes from.** The peak is when backward starts: the rank's shards of the weights and of the two AdamW tensors (3 x 0.375 = 1.125 GiB), **all** the full weights (1.50 GiB), and the full gradient of the block in backward (0.125 GiB). That is 2.75 GiB, and the rest is buffers of collectives. (This is my accounting of the total. The parts were not measured one by one.)
+- **It is as fast as DDP here**, with a third of DDP's memory.
+- How much time it saves depends on how slow an `all_gather` is next to the compute. On T4s without a fast link between the cards it is a lot. Measure on your own hardware.
+
+### Is `False` the same as DDP?
+
+No. Between forward and backward a rank does hold all the weights in full, like DDP. Everything else stays sharded:
+
+| | DDP | FSDP2, `reshard_after_forward=False` | FSDP2, default |
+|---|---|---|---|
+| Weights during forward and backward | full | full: all of them when backward starts | full for one group at a time |
+| Weights between steps | full | shards | shards |
+| Gradients after backward | full | shards | shards |
+| Optimizer state | full | shards | shards |
+| `all_gather`s per group and step | | 1 | 2 |
+| Sent per step ([What it costs](./01-how-it-works.md#what-it-costs)) | 2 units | 2 units | 3 units |
+| Peak memory, measured above | 9.00 GiB (7.50) | 2.84 GiB | 1.96 GiB |
+
+- **The weights are only 1 of the 4 parts** DDP keeps in full (weights, gradients, two AdamW tensors). `False` gives back the saving on that one part, and only for a part of the step. The gradients and the optimizer state, 3 of the 4 parts, stay at a quarter.
+- **It sends as much as DDP**: one `all_gather` and one `reduce_scatter` per group move about what DDP's `all_reduce` moves.
+
+Other names for the same thing:
+
+| Name | Weights | Gradients | Optimizer state | In FSDP2 |
+|---|---|---|---|---|
+| ZeRO stage 1 | full | full | sharded | |
+| ZeRO stage 2 | full | sharded | sharded | close to `reshard_after_forward=False` |
+| ZeRO stage 3 | sharded | sharded | sharded | `reshard_after_forward=True` |
+| FSDP1 `SHARD_GRAD_OP` | sharded between steps, full from forward to backward | sharded | sharded | `reshard_after_forward=False` |
+| FSDP1 `FULL_SHARD` | sharded | sharded | sharded | `reshard_after_forward=True` |
+
+- **`False` is ZeRO stage 2 at the peak**: full weights on every GPU while the step computes, gradients and optimizer state sharded. The difference is between steps: ZeRO stage 2 keeps the full weights all the time, and FSDP frees them after backward and gathers them again at the next forward. (The stages are from the [ZeRO paper](https://arxiv.org/abs/1910.02054). DeepSpeed was not run for these notes.)
+- **In [FSDP1](../04-fsdp1/01-how-it-works.md) it is `ShardingStrategy.SHARD_GRAD_OP`**, measured there with the same 9 against 5 gathers.
+
+### It is set per group
+
+The argument belongs to one `fully_shard` call, so every group can have its own value:
+
+```python
+torch.manual_seed(0)
+model = Net().to(device)
+for i, block in enumerate(model.blocks):
+    fully_shard(block, mesh=mesh, reshard_after_forward=(i < 2))  # free blocks 0 and 1, keep blocks 2 and 3
+fully_shard(model, mesh=mesh)
+
+counts = collectives_in_one_step(model)
+if rank == 0:
+    show("blocks 2 and 3 kept:", counts)
+# [rank 0] blocks 2 and 3 kept: {'all_gather': 7, 'reduce_scatter': 5, 'all_reduce': 0}
+```
+
+Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
+
+Two blocks kept, two gathers saved: 7 instead of 9. So the choice is not all or nothing: keep as many groups as the memory allows.
+
+It can also be changed later with `module.set_reshard_after_forward(...)`, which is how [evaluation](./02-usage.md#evaluation-and-inference) keeps the weights over many forwards.
+
+### An `int`: free only partly
+
+A value between the two. After forward the weights are not freed down to this rank's own piece, but to pieces over a smaller group of that many ranks, for example the GPUs of one machine. The backward gather then stays inside that group. The value must divide the number of ranks, and be neither 1 nor all of them.
 
 With 4 ranks and the value 2:
 
@@ -98,10 +252,21 @@ if rank == 0:
 
 After forward each rank holds half of the weight instead of a quarter, laid out like [HSDP](#hsdp-replicate-and-shard): two groups of 2 ranks, each group holding the whole weight. The gather for backward then only has to happen inside a group of 2.
 
-It can be changed later with `module.set_reshard_after_forward(...)`, which is how [evaluation](./02-usage.md#evaluation-and-inference) keeps the weights.
+### Which one to use
+
+| Situation | Setting |
+|---|---|
+| Memory is what you are short of | the default |
+| The model fits with room to spare, and you use FSDP for its smaller gradients and optimizer state | `False` everywhere |
+| Some room, not enough for all the weights | `False` for as many groups as fit, the default for the rest |
+| Many machines, slow links between them | an `int`: the number of GPUs per machine (or [HSDP](#hsdp-replicate-and-shard)) |
+| Evaluation over many batches | `set_reshard_after_forward(False)`, see [evaluation](./02-usage.md#evaluation-and-inference) |
 
 > [!TIP]
-> Use the default when memory is what you are short of. Use `False` for the groups that are cheap to keep and expensive to send, or for everything when the model fits comfortably and you only want FSDP's smaller optimizer and gradient memory.
+> Start with the default. If the peak memory leaves room, try `False` and compare the time per step: the gain is one `all_gather` per block, so it is large when the links between the GPUs are slow and small when they are fast.
+
+> [!NOTE]
+> It does nothing for activation memory, and the full gradient of a block still appears during its backward either way. It only decides how long the full **weights** stay.
 
 ---
 
