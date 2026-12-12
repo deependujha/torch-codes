@@ -251,7 +251,7 @@ if rank == 1:
 # [rank 1] placements: (Shard(dim=0),) | full_tensor: [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0], [6.0, 7.0]]
 ```
 
-`full_tensor()` gathers all the pieces and returns a normal tensor. It is a collective, so every rank must call it. Use it for debugging and small tensors: it puts the whole thing on every rank.
+`full_tensor()` gathers all the pieces and returns a normal tensor. It is a collective, so every rank must call it. Use it for debugging and small tensors: it puts the whole thing on every rank. All the ways to print a `DTensor` are in [Printing and logging](#printing-and-logging).
 
 If the ranks do **not** hold the same tensor, `distribute_tensor` uses the data of one rank, `src_data_rank` (default 0), and ignores the others:
 
@@ -481,6 +481,70 @@ if rank == 0:
 
 This is the idea behind tensor parallelism. In practice you do not write `partition_fn` yourself: `torch.distributed.tensor.parallel.parallelize_module` does it from a plan.
 
+### Printing and logging
+
+`print(dt)` shows **this rank's piece**, with the mesh and the placements. It does not communicate, so it is safe anywhere, and every rank prints something different. For the whole tensor you need a collective first.
+
+```python
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.tensor import Shard, distribute_tensor
+from torch.distributed.tensor.debug import visualize_sharding
+
+
+def describe(dt):
+    """One line for a log: shapes and placements, no values, no communication."""
+    return f"DTensor{tuple(dt.shape)} {dt.placements} on mesh {tuple(dt.device_mesh.shape)}, local {tuple(dt.to_local().shape)}"
+
+
+mesh = init_device_mesh(device, (4,))
+x = distribute_tensor(torch.arange(8.0, device=device).reshape(4, 2), mesh, [Shard(0)])
+total = x.sum()  # Partial(sum): every rank holds only its share
+
+# collectives: on every rank, before the `if`
+full = x.full_tensor()
+total_full = total.full_tensor()
+
+show("print(x):", x)
+if rank == 1:
+    show("describe(x):", describe(x))
+    show("x.to_local():", x.to_local().tolist(), "| x.full_tensor():", full.tolist())
+    show("total.item():", total.item(), "| total.full_tensor().item():", total_full.item())
+visualize_sharding(x)  # prints a table, on rank 0 only
+# [rank 0] print(x): DTensor(local_tensor=tensor([[0., 1.]]), device_mesh=DeviceMesh((4,), 'cpu', stride=(1,)), placements=(Shard(dim=0),))
+# [rank 1] print(x): DTensor(local_tensor=tensor([[2., 3.]]), device_mesh=DeviceMesh((4,), 'cpu', stride=(1,)), placements=(Shard(dim=0),))
+# [rank 1] describe(x): DTensor(4, 2) (Shard(dim=0),) on mesh (4,), local (1, 2)
+# [rank 1] x.to_local(): [[2.0, 3.0]] | x.full_tensor(): [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0], [6.0, 7.0]]
+# [rank 1] total.item(): 5.0 | total.full_tensor().item(): 28.0
+# [rank 2] print(x): DTensor(local_tensor=tensor([[4., 5.]]), device_mesh=DeviceMesh((4,), 'cpu', stride=(1,)), placements=(Shard(dim=0),))
+# [rank 3] print(x): DTensor(local_tensor=tensor([[6., 7.]]), device_mesh=DeviceMesh((4,), 'cpu', stride=(1,)), placements=(Shard(dim=0),))
+```
+
+And the table from `visualize_sharding`, which rows and columns each rank holds:
+
+```text
+         Col 0-1
+-------  ---------
+Row 0-0  cpu:0
+Row 1-1  cpu:1
+Row 2-2  cpu:2
+Row 3-3  cpu:3
+```
+
+What to use for what:
+
+| You want | Use | Communicates |
+|---|---|---|
+| a quick look at this rank's piece | `print(dt)` or `dt.to_local()` | no |
+| a short log line without values | `dt.shape`, `dt.placements`, `dt.device_mesh`, `dt.to_local().shape` (the `describe` above) | no |
+| the values of the whole tensor | `dt.full_tensor()` on every rank, then print on one | yes |
+| a scalar such as a loss or a norm | `dt.full_tensor().item()` | yes |
+| who holds which rows and columns | `visualize_sharding(dt)` | no |
+
+- **`print(dt)` on a real weight prints the whole local tensor.** For logs, print shapes and placements instead, as `describe` does.
+- **`.item()` on a `Partial` gives this rank's share, not the value**: 5.0 above, where the sum is 28.0. Call `full_tensor()` first.
+- **Gather before the `if`.** `full_tensor()` is a collective. Inside `if rank == 0:` it hangs the program.
+- **`visualize_sharding`** works for 1D and 2D tensors, prints once (on rank 0) and needs the `tabulate` package. On GPUs the cells read `cuda:0`, `cuda:1`, ...
+
 ---
 
 ## Gotchas
@@ -488,7 +552,7 @@ This is the idea behind tensor parallelism. In practice you do not write `partit
 - **`dt.shape` is the global shape.** Use `dt.to_local().shape` for what is on this rank.
 - **The group of a mesh dim is a column, not a row**, for dim 0. See the [warning](#two-dimensions).
 - **Collectives hide inside DTensor calls.** `full_tensor()`, `redistribute()` and many operations communicate. They follow the rule for collectives: every rank must reach them. A `full_tensor()` inside `if rank == 0:` hangs the program. Compute on every rank, print on one.
-- **`to_local()` of a `Partial` is only this rank's share.**
+- **`to_local()` of a `Partial` is only this rank's share.** So is `.item()`. See [Printing and logging](#printing-and-logging).
 - **`from_local` trusts you.** With `Replicate()` nothing checks that the ranks really hold the same values. Pass `run_check=True` while debugging.
 - **Uneven shards.** When the size does not divide, the split follows `torch.chunk`, and the last ranks can get less, or nothing:
 
