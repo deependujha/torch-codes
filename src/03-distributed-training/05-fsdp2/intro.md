@@ -49,6 +49,8 @@ Read the pages in order the first time: each one builds on the one before. After
 - [Loading on a different number of ranks](./03-checkpointing.md#loading-on-a-different-number-of-ranks)
 - [Why not just the two state dicts](./03-checkpointing.md#why-not-just-the-two-state-dicts): what goes wrong with `torch.save`.
 - [One normal file](./03-checkpointing.md#one-normal-file): a full state dict for use without FSDP.
+  - [From a DCP checkpoint: the converter](./03-checkpointing.md#from-a-dcp-checkpoint-the-converter): `python -m torch.distributed.checkpoint.format_utils dcp_to_torch`.
+  - [From the model in memory](./03-checkpointing.md#from-the-model-in-memory): `full_tensor()` per tensor, and the way back with `distribute_tensor`.
 - [Gotchas](./03-checkpointing.md#gotchas)
 
 ## [Tuning & Gotchas](./04-tuning-and-gotchas.md)

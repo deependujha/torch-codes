@@ -461,42 +461,49 @@ Output of this snippet: 4 CPU processes (`gloo`), torch 2.15.
 
 ## Gradient accumulation
 
-[Gradient accumulation](../../02-training-techniques/05-gradient-accumulation.md) works as usual. FSDP adds an optimization: skip the gradient communication for all micro-batches but the last one.
+[Gradient accumulation](../../02-training-techniques/05-gradient-accumulation.md) is several `backward()` calls before one `optimizer.step()`. Under FSDP2 the usual loop works with **no changes**: (`model` and `optimizer` are set up as in [the training loop](#the-training-loop), and `batches` is any iterable of `(x, y)`.)
 
 ```python
-model = sharded_net()
 accum_steps = 4
 
-for i in range(accum_steps):
-    last = i == accum_steps - 1
-    model.set_requires_gradient_sync(last)  # no reduce_scatter until the last micro-batch
-    x, y = make_batch(i)
-    (F.cross_entropy(model(x), y) / accum_steps).backward()
-    if rank == 0:
-        show(f"micro-batch {i}: sync={last}, sharded gradient ready: {model.blocks[0].fc1.weight.grad is not None}")
-
-# the reference: the same 4 micro-batches, syncing every time
-reference = sharded_net()
-for i in range(accum_steps):
-    x, y = make_batch(i)
-    (F.cross_entropy(reference(x), y) / accum_steps).backward()
-
-same = all(torch.allclose(p.grad.to_local(), q.grad.to_local(), atol=1e-6)
-           for p, q in zip(model.parameters(), reference.parameters()))
-show("same gradient as syncing every time:", same)
-# [rank 0] micro-batch 0: sync=False, sharded gradient ready: False
-# [rank 0] micro-batch 1: sync=False, sharded gradient ready: False
-# [rank 0] micro-batch 2: sync=False, sharded gradient ready: False
-# [rank 0] micro-batch 3: sync=True, sharded gradient ready: True
-# [rank 0] same gradient as syncing every time: True
-# [rank 1] same gradient as syncing every time: True
-# [rank 2] same gradient as syncing every time: True
-# [rank 3] same gradient as syncing every time: True
+for i, (x, y) in enumerate(batches):
+    loss = F.cross_entropy(model(x), y) / accum_steps
+    loss.backward()                        # gradients add up in .grad, as shards
+    if (i + 1) % accum_steps == 0:
+        optimizer.step()
+        optimizer.zero_grad()
 ```
 
-- **`set_requires_gradient_sync(False)`**: no `reduce_scatter` after backward. The gradient stays on each rank, unreduced, and is added to on the next micro-batch.
-- **On the last micro-batch**, turn it back on. One `reduce_scatter` then reduces the accumulated gradient.
-- **It costs memory.** The unreduced gradient is kept at **full size** on every rank, not as a shard (from the docstring). With a large model that can be the reason to not use it and just sync every time.
+Every `backward()` sends the gradients (`reduce_scatter`), and only the last one of a group has to. To skip the others, add **one line**:
+
+```python
+accum_steps = 4
+
+for i, (x, y) in enumerate(batches):
+    last = (i + 1) % accum_steps == 0
+    model.set_requires_gradient_sync(last)  # send the gradients only on the last batch of a group
+    loss = F.cross_entropy(model(x), y) / accum_steps
+    loss.backward()
+    if last:
+        optimizer.step()
+        optimizer.zero_grad()
+```
+
+```text
+                 batch 1     batch 2     batch 3     batch 4
+plain            backward    backward    backward    backward    optimizer.step()
+                 + send      + send      + send      + send                         4 sends
+
+sync only last   backward    backward    backward    backward    optimizer.step()
+                 (local)     (local)     (local)     + send                         1 send
+```
+
+- **`set_requires_gradient_sync(False)`**: no `reduce_scatter` after backward. The gradient stays on the rank, unreduced, and the next batch adds to it.
+- **`set_requires_gradient_sync(True)`** on the last batch: one `reduce_scatter` sends everything accumulated so far, not only the last batch.
+- **The result is the same.** Both loops end with the same weights, and the second sends a quarter as often: with 8 batches and 5 groups, 10 `reduce_scatter`s instead of 40 (both run and counted).
+- **It is FSDP2's `no_sync()`.** [DDP](../03-ddp/02-usage.md#gradient-accumulation) has a `with ddp_model.no_sync():` block. Here it is a setter on the model, and it stays set until you change it.
+- **It costs memory, so it is often not worth it.** The unsynced gradient is kept at **full size** on every rank, not as a shard (from the docstring). That is the memory FSDP exists to save. When memory is tight, use the first loop.
+- **The `all_gather`s of the weights are not skipped** in either loop. Every forward and backward still needs the weights.
 
 ---
 

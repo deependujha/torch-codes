@@ -185,7 +185,48 @@ else:
 
 ## One normal file
 
-To hand the weights to code that knows nothing about FSDP, build a normal state dict. [`full_tensor()`](../02-device-mesh-and-dtensor.md#creating-one-distribute_tensor) gathers one tensor.
+To hand the weights to code that knows nothing about FSDP, you need one ordinary `torch.save` file. Two ways: convert a DCP checkpoint that is already on disk, or gather the weights of the model in memory.
+
+### From a DCP checkpoint: the converter
+
+PyTorch ships a converter. From the shell, with the [checkpoint saved above](#save-and-load-with-dcp):
+
+```sh
+python -m torch.distributed.checkpoint.format_utils dcp_to_torch checkpoint/step_5 model_full.pt
+```
+
+```text
+Converting checkpoint from checkpoint/step_5 to model_full.pt using method: 'dcp_to_torch'
+```
+
+The same from Python:
+
+```python
+from torch.distributed.checkpoint.format_utils import dcp_to_torch_save
+
+dcp_to_torch_save("checkpoint/step_5", "model_full.pt")
+```
+
+The file has the same nesting as the dict that was given to `dcp.save`, here `{"app": AppState(...)}`. It loads into a plain model:
+
+```python
+state = torch.load("model_full.pt")
+# {"app": {"model": {"embed.weight": tensor, ...}, "optim": {"state": {...}, "param_groups": [...]}}}
+
+plain = Net()
+plain.load_state_dict(state["app"]["model"])  # <All keys matched successfully>
+```
+
+- **Run it in one process**: a normal `python`, no `torchrun`, no GPU. It reads the checkpoint folder and needs enough CPU memory for the whole checkpoint. The docstring warns to run it on a single rank only.
+- **Every tensor in the file is a full, normal tensor.** The plain model above gave the same fingerprint as the sharded one that was saved: -0.5991.
+- **The optimizer state is converted too**, under `state["app"]["optim"]`, keyed by parameter name.
+- **The other direction** is `torch_to_dcp` (in Python: `torch_save_to_dcp(file, folder)`): it turns a `torch.save` file into a DCP checkpoint that `dcp.load` can read on any number of ranks. Not run here.
+
+Ran on one CPU process, torch 2.15.
+
+### From the model in memory
+
+Without a checkpoint on disk, build the state dict by hand. [`full_tensor()`](../02-device-mesh-and-dtensor.md#creating-one-distribute_tensor) gathers one tensor.
 
 ```python
 from torch.distributed.tensor import distribute_tensor
