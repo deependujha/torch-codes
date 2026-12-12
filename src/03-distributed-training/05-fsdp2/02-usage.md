@@ -103,19 +103,82 @@ show("my shard of fc1.weight:", tuple(w.to_local().shape), "| of head.weight:", 
 - **`fully_shard` changes the module in place** and also returns it. The class becomes `FSDPNet`: a subclass of `FSDPModule` and of your `Net`, so `isinstance(model, Net)` still holds and your own methods still exist.
 - **Every parameter is now a `DTensor`** with `Shard(0)`. `.shape` is the shape of the whole weight. `.to_local()` is this rank's piece.
 - **The order of the calls matters.** A call takes every parameter of the module that is not in a group yet. Blocks first, root last. See [Groups](./01-how-it-works.md#groups).
+- **`Net().to(device)` puts the whole model on the GPU before it is sharded.** Fine here. For a model that is too big for that, see [the next section](#a-model-that-does-not-fit-on-one-gpu).
 
 The arguments of `fully_shard`:
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `module` | | The module to turn into one group. A list of modules makes one group out of all of them. |
-| `mesh` | a 1D mesh over all ranks | Where to shard. 1D: plain FSDP. 2D: [HSDP](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard). |
+| `mesh` | a 1D mesh over all ranks | Where to shard. 1D: plain FSDP. 2D: [HSDP](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard) (hybrid sharded data parallel). |
 | `reshard_after_forward` | `None`: `True`, but `False` for the root | Free the full weights after forward (and gather again in backward), or keep them. See [tuning](./04-tuning-and-gotchas.md#reshard_after_forward). |
 | `mp_policy` | no casting | [Mixed precision](#mixed-precision). |
-| `offload_policy` | none | `CPUOffloadPolicy()` keeps the shards, gradients and optimizer state in CPU memory. |
+| `offload_policy` | none | `CPUOffloadPolicy()` keeps the shards, gradients and optimizer state in CPU memory. See [CPU offload](./04-tuning-and-gotchas.md#cpu-offload-offload_policy). |
 | `shard_placement_fn` | `None` | Shard a parameter on another dim than 0. See [other arguments](./04-tuning-and-gotchas.md#other-arguments). |
 | `ignored_params` | `None` | Parameters FSDP should leave alone. |
 | `dp_mesh_dims` | `None` | For a model whose parameters are already DTensors on a larger mesh (tensor parallelism plus FSDP). |
+
+---
+
+## A model that does not fit on one GPU
+
+`Net().to(device)` and then `fully_shard`, as above, puts the **whole** model on every GPU before it is sharded. A model that only fits once it is sharded runs out of memory right there.
+
+So never create the full weights. Build the model on the **`meta` device** (shapes only, no memory), shard that, then allocate:
+
+```python
+with torch.device("meta"):     # 1. build: parameters have a shape and a dtype, but no memory
+    model = Net()
+
+for block in model.blocks:     # 2. shard: fully_shard only needs the shapes
+    fully_shard(block, mesh=mesh)
+fully_shard(model, mesh=mesh)
+
+model.to_empty(device=device)  # 3. allocate: only this rank's shards, on its GPU. The values are garbage
+
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+```
+
+Then fill the weights, in one of three ways.
+
+**From a DCP checkpoint** (resuming):
+
+```python
+dcp.load({"app": AppState(model, optimizer)}, checkpoint_id="checkpoint/step_5")
+```
+
+**From a normal `torch.save` file** (pretrained weights). Only rank 0 reads the file:
+
+```python
+from torch.distributed.checkpoint.state_dict import StateDictOptions, set_model_state_dict
+
+full = torch.load("model_full.pt")["app"]["model"] if rank == 0 else {}
+set_model_state_dict(model, full, options=StateDictOptions(full_state_dict=True, broadcast_from_rank0=True))
+```
+
+**From scratch** (random init, on GPUs only, see the warning):
+
+```python
+torch.manual_seed(0)           # the same seed on every rank
+for module in model.modules():
+    if hasattr(module, "reset_parameters"):
+        module.reset_parameters()
+```
+
+- **`to_empty(device)`, not `to(device)`.** A meta tensor has no values to move. `to_empty` allocates memory of the right size, here only the shard, and leaves it uninitialised. So the fill step is not optional.
+- **Nothing is ever full.** A rank holds 0 numbers after steps 1 and 2 and a quarter of the model after step 3 (33,617 of 134,468). With `Net().to(device)` it holds all 134,468 first.
+- **[`dcp.load`](./03-checkpointing.md#save-and-load-with-dcp)** reads each rank's shards straight from the checkpoint.
+- **`broadcast_from_rank0=True`**: rank 0 holds the full state dict in CPU memory and sends it out tensor by tensor. The other ranks pass an empty dict. The file here is the one from the [converter](./03-checkpointing.md#from-a-dcp-checkpoint-the-converter), which is why the weights are under `["app"]["model"]`.
+- **`nn.Module` has no recursive `reset_parameters()`**, so loop over `model.modules()`, or call your model's own init function.
+- **The optimizer goes after `fully_shard`**, as always. After `to_empty` is the usual place.
+
+All three were run on 4 CPU processes. The two loads gave the fingerprint of the model that was saved.
+
+> [!WARNING]
+> **The random init is only correct on GPUs.** Every rank has to draw a different part of one random tensor. DTensor does that on CUDA only (`torch/distributed/tensor/_random.py`: "Currently we only support correct RNG on cuda/cuda-like devices"). On CPU the loop ran, and every rank drew the same numbers: each weight came out as four identical quarters. Not run on GPUs for these notes.
+
+> [!NOTE]
+> A halfway option: build the model on **CPU** (`Net()`, no `.to(device)`) and call `fully_shard`. It moves one group at a time to the GPU and shards it, so the GPU never holds the full model, and the normal init just works. The price is a full copy in CPU memory in every process. (From the source, not run on GPUs here.)
 
 ---
 
@@ -579,5 +642,54 @@ After `fully_shard`, the module has these methods. The ones marked * were not ru
 | `set_unshard_in_backward(bool)` * | Skip the `all_gather` in backward for a group whose weights are not needed to compute gradients (an embedding, for example). |
 | `set_is_last_backward(bool)` * | For several `backward()` calls per step: tell FSDP which one is the last. |
 | `reset_iter_state()` * | Call on the root after an exception inside forward or backward, before running the next step. |
+---
+
+## Lightning
+
+Lightning has the same problem and the same answer. A model created in `__init__` exists in full before any strategy can shard it. So the layers are created in the **`configure_model`** hook instead, which Lightning calls in every process after the process group and the mesh exist. `fully_shard` goes there too.
+
+FSDP2 is used through `ModelParallelStrategy`. From the Lightning 2.6 source and docs, not run here:
+
+```python
+import lightning as L
+from lightning.pytorch.strategies import ModelParallelStrategy
+from torch.distributed.fsdp import fully_shard
+
+
+class LitNet(L.LightningModule):
+    def __init__(self):
+        super().__init__()
+        self.model = None                         # no layers here
+
+    def configure_model(self):
+        if self.model is not None:                # called again for validate / test: must be a no-op then
+            return
+        self.model = Net()
+        mesh = self.device_mesh["data_parallel"]  # the mesh Lightning built
+        for block in self.model.blocks:
+            fully_shard(block, mesh=mesh)
+        fully_shard(self.model, mesh=mesh)
+
+    def configure_optimizers(self):               # runs after configure_model
+        return torch.optim.AdamW(self.model.parameters(), lr=1e-3)
+
+
+trainer = L.Trainer(
+    accelerator="gpu", devices=4,
+    strategy=ModelParallelStrategy(data_parallel_size=4, tensor_parallel_size=1),
+)
+```
+
+| PyTorch | Lightning |
+|---|---|
+| build the model after `init_process_group`, then `fully_shard` | create the layers and call `fully_shard` in `configure_model()` |
+| `init_device_mesh(...)` | `self.device_mesh`, a 2D mesh with the dims `"data_parallel"` and `"tensor_parallel"` |
+| optimizer after `fully_shard` | `configure_optimizers()` runs after `configure_model()` |
+| `dcp.save` | `save_distributed_checkpoint=True` (the default): every rank writes its own shards |
+
+- **`configure_model` must be idempotent.** It is called once per stage (fit, validate, test) in the same process, so return early when the model exists.
+- **`ModelParallelStrategy` refuses to run without `configure_model`**: it raises a `TypeError`.
+- **Set the sizes yourself on one machine.** The defaults are `data_parallel_size` = number of nodes and `tensor_parallel_size` = GPUs per node. For plain FSDP over 4 GPUs of one machine that has to be `data_parallel_size=4, tensor_parallel_size=1`.
+- **`FSDPStrategy` (`strategy="fsdp"`) is the older one**: it wraps the model in [FSDP1](../04-fsdp1/intro.md). `ModelParallelStrategy` is the one for `fully_shard`, and it is marked experimental.
 
 Next: [Checkpointing](./03-checkpointing.md).

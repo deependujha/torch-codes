@@ -29,6 +29,7 @@ Read the pages in order the first time: each one builds on the one before. After
 
 - [Setup for these pages](./02-usage.md#setup-for-these-pages): the model, `make_batch`, the mesh and `sharded_net`.
 - [Apply it](./02-usage.md#apply-it): what `fully_shard` does to a module, and all its arguments.
+- [A model that does not fit on one GPU](./02-usage.md#a-model-that-does-not-fit-on-one-gpu): build on the `meta` device, shard, `to_empty`, then load or initialise.
 - [What happens to a parameter during a step](./02-usage.md#what-happens-to-a-parameter-during-a-step)
 - [The training loop](./02-usage.md#the-training-loop)
 - [Gradient clipping](./02-usage.md#gradient-clipping)
@@ -40,6 +41,7 @@ Read the pages in order the first time: each one builds on the one before. After
 - [Gradient accumulation](./02-usage.md#gradient-accumulation): `set_requires_gradient_sync`.
 - [Evaluation and inference](./02-usage.md#evaluation-and-inference): gather once and keep the weights.
 - [`FSDPModule` methods](./02-usage.md#fsdpmodule-methods): every method in one table.
+- [Lightning](./02-usage.md#lightning): `configure_model` and `ModelParallelStrategy`.
 
 ## [Checkpointing](./03-checkpointing.md)
 
@@ -66,7 +68,8 @@ Read the pages in order the first time: each one builds on the one before. After
   - [Which one to use](./04-tuning-and-gotchas.md#which-one-to-use)
 - [Choosing the groups](./04-tuning-and-gotchas.md#choosing-the-groups)
 - [Prefetching](./04-tuning-and-gotchas.md#prefetching): start more gathers early.
-- [HSDP: replicate and shard](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard): `fully_shard` on a 2D mesh.
-- [Other arguments](./04-tuning-and-gotchas.md#other-arguments): `ignored_params`, `shard_placement_fn`, `offload_policy`, `dp_mesh_dims`.
+- [HSDP: replicate and shard](./04-tuning-and-gotchas.md#hsdp-replicate-and-shard): Hybrid Sharded Data Parallel, `fully_shard` on a 2D mesh.
+- [CPU offload: `offload_policy`](./04-tuning-and-gotchas.md#cpu-offload-offload_policy): keep the shards, gradients and optimizer state in CPU memory.
+- [Other arguments](./04-tuning-and-gotchas.md#other-arguments): `ignored_params`, `shard_placement_fn`, `dp_mesh_dims`.
 - [Gotchas](./04-tuning-and-gotchas.md#gotchas): the mistakes that fail silently, each with a snippet.
 - [References](./04-tuning-and-gotchas.md#references)

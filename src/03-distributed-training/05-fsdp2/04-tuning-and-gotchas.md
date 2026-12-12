@@ -305,7 +305,7 @@ The number of collectives is unchanged. Only their timing changes: with two grou
 
 ## HSDP: replicate and shard
 
-On a **2D mesh**, `fully_shard` shards the weights along the **last** dim and replicates them along the first. This is hybrid sharded data parallel: several copies of the model, each copy sharded over a few GPUs.
+**HSDP** stands for **Hybrid Sharded Data Parallel**: hybrid because it mixes DDP (whole copies of the model) with FSDP (each copy sharded). On a **2D mesh**, `fully_shard` shards the weights along the **last** dim and replicates them along the first: several copies of the model, each copy sharded over a few GPUs.
 
 <img src="images/fsdp2_hsdp_mesh.svg" alt="A 2 by 2 mesh of ranks. Ranks 0 and 1 are copy 0 of the model and ranks 2 and 3 are copy 1. Within a copy, the first rank holds rows 0 to 127 of a weight and the second holds rows 128 to 255. Left: all_gather and reduce_scatter happen inside one copy, between ranks 0 and 1 and between ranks 2 and 3. Right: all_reduce happens between ranks that hold the same rows, 0 and 2, and 1 and 3." style="background: #fff; padding: 8px; border-radius: 6px;">
 
@@ -343,6 +343,46 @@ Why use it: with many machines, shard over the GPUs **inside** a machine, where 
 
 ---
 
+## CPU offload: `offload_policy`
+
+FSDP's stored pieces (each rank's shards of the weights, the gradients and the optimizer state) normally live on the GPU. `CPUOffloadPolicy` keeps them in **CPU memory** instead. The GPU then holds only what is gathered for the block that is running, and the activations.
+
+```python
+from torch.distributed.fsdp import CPUOffloadPolicy, fully_shard
+
+policy = CPUOffloadPolicy()  # pin_memory=True by default
+for block in model.blocks:
+    fully_shard(block, mesh=mesh, offload_policy=policy)
+fully_shard(model, mesh=mesh, offload_policy=policy)
+
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)  # steps on CPU: the parameters it holds are on CPU
+```
+
+The training loop does not change. What moves, per step:
+
+```text
+before a block's all_gather     its weight shards are copied   CPU -> GPU
+the block runs                  as usual, on the GPU
+after its reduce_scatter        its gradient shards are copied GPU -> CPU
+optimizer.step()                on the CPU, with CPU optimizer state
+```
+
+| | Default | `CPUOffloadPolicy()` |
+|---|---|---|
+| Shards of weights, gradients, optimizer state | GPU | CPU |
+| Gathered weights of the running block, activations | GPU | GPU |
+| `optimizer.step()` | GPU | CPU |
+| Extra work per step | | two copies per group, and a slower optimizer step |
+
+- **Use it when even the shards do not fit on the GPU**, or to leave more room for activations. It trades speed for GPU memory: the last resort after sharding itself.
+- **`pin_memory=True`** (the default) pins the CPU memory of the shards and gradients. That makes the copies faster and lets them overlap with compute. Pinned memory cannot be used by other processes: set `pin_memory=False` when CPU memory is short.
+- **Pass it to every `fully_shard` call**, like `mp_policy`.
+- **It has no effect on what is gathered**: [`reshard_after_forward`](#reshard_after_forward) still decides how long the full weights stay on the GPU.
+
+From the docstring and the source. On 4 CPU processes the policy runs with `pin_memory=False` and trains, but there is no GPU to offload from, and `pin_memory=True` raises `Cannot access accelerator device when none is available`. Its effect on GPU memory and speed was not measured for these notes.
+
+---
+
 ## Other arguments
 
 ```python
@@ -367,7 +407,7 @@ if rank == 0:
 |---|---|
 | `ignored_params` | A set of parameters FSDP does not touch: not sharded, not moved, gradients not reduced. They stay ordinary tensors, and keeping them in sync across ranks is your job. |
 | `shard_placement_fn` | Called once per parameter. Return `Shard(dim)` to cut that parameter along another dim than 0. The size of that dim must be divisible by the number of ranks. |
-| `offload_policy=CPUOffloadPolicy()` | Keeps the shards, gradients and optimizer state in CPU memory and runs the optimizer step on CPU. GPU memory then holds only what is gathered. From the docstring, not run here. |
+| `offload_policy=CPUOffloadPolicy()` | Keeps the shards, gradients and optimizer state in CPU memory and runs the optimizer step on CPU. See [CPU offload](#cpu-offload-offload_policy). |
 | `dp_mesh_dims` | For a model whose parameters are already `DTensor`s on a larger mesh, as with [tensor parallelism](../06-tensor-parallelism/intro.md) plus FSDP: names the mesh dims FSDP should shard and replicate over. From the docstring, not run here. |
 
 ---
@@ -400,6 +440,7 @@ if rank == 0:
   # [rank 0] optimizer made before fully_shard: weights changed = False | made after: weights changed = True
   ```
 
+- **`model.to(device)` before `fully_shard` needs the whole model to fit on one GPU.** For a model that only fits sharded, build it on the `meta` device. See [A model that does not fit on one GPU](./02-usage.md#a-model-that-does-not-fit-on-one-gpu).
 - **Calling `fully_shard` only on the root** gives no memory saving at the peak. See [Choosing the groups](#choosing-the-groups).
 - **`copy.deepcopy` does not work**, so make an EMA copy or a reference copy **before** `fully_shard`, or build it from the state dict.
 
