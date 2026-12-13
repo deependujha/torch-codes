@@ -1,16 +1,12 @@
 # How It Works
 
-Tensor parallelism (TP) splits one layer's weight matrix over several GPUs. Each rank computes with its slice, and one collective at the right place puts the result together.
-
-This page does it by hand first, on numbers small enough to check, then shows what PyTorch does with the same idea.
+Tensor parallelism (TP) splits a layer's weight matrix over several GPUs. Each rank computes with its slice, and one collective puts the result together.
 
 Uses the [setup](../intro.md#setup-used-by-the-snippets) from the section intro. Outputs: 4x Tesla T4 (`nccl`), torch 2.15.
 
 ---
 
 ## What is being split
-
-Data parallel and tensor parallel answer different questions.
 
 | | Data parallel (DDP, FSDP) | Tensor parallel |
 |---|---|---|
@@ -20,31 +16,22 @@ Data parallel and tensor parallel answer different questions.
 | What travels between ranks | gradients (DDP), weights and gradients (FSDP) | **activations** |
 | When | once per step, or once per layer | inside the forward and backward of every block |
 
-With FSDP the weights are stored in pieces, but a rank still gathers the whole layer to compute with it. So the layer, and everything it produces, must fit on one GPU. With TP that is no longer needed: the layer is never whole anywhere.
+FSDP also stores the weights in pieces, but a rank gathers the whole layer to compute with it. With TP the layer is never whole anywhere.
 
 ---
 
 ## The pair: column-wise, then row-wise
 
-Take the smallest useful case: two `Linear` layers with an activation between them, which is exactly the MLP of a transformer block.
+The unit of TP is two `Linear` layers with an elementwise activation between them: `y = fc2(relu(fc1(x)))`, the MLP of a transformer block. Here it is with 2 inputs, 4 hidden units, 2 outputs and 4 ranks.
 
-\\[ h = W_1 x \qquad a = \text{relu}(h) \qquad y = W_2 a \\]
+<img src="images/tp_pair_animation.gif" width="720" alt="Animation in five steps. 1: on one device, x = 1, 2 times W1 gives the hidden units 1, 2, 3, 0 after ReLU, and those times W2 give y = 6, 14. 2: each of the 4 ranks gets one column of W1 and one row of W2. 3: column-wise, each rank makes its own hidden unit from x, and nothing is sent. 4: row-wise, each rank multiplies its hidden unit by its row of W2, giving the shares 1, 1 then 2, 4 then 3, 9 then 0, 0. 5: an all_reduce adds the shares, and every rank has y = 6, 14." style="background: #fff; padding: 8px; border-radius: 6px;">
 
-Here \\( x \\) has 2 features, the hidden layer has 4 units, and \\( y \\) has 2 features. There are 4 ranks.
+*Image: own animation, drawn as \\( y = xW \\). The numbers are the ones of the snippets below.*
 
-**Cut the first weight by output.** Each hidden unit is one row of \\( W_1 \\) times \\( x \\). The 4 hidden units do not depend on each other, so each rank can make one of them, if it has that row and \\( x \\).
-
-**Cut the second weight by input.** The output is a sum with one term per hidden unit:
-
-\\[ y = \sum_{r=0}^{3} W_2[:, r] \cdot a_r \\]
-
-Term \\( r \\) needs only hidden unit \\( r \\) and column \\( r \\) of \\( W_2 \\). Rank \\( r \\) has both. So every rank computes one term, **its share** of \\( y \\), and nobody has needed anything from anybody yet.
-
-**Add the shares.** That is an [`all_reduce`](../01-communication-primitives.md#all_reduce), and it is the only communication.
-
-<img src="images/tp_weight_cut.svg" alt="Left: the first weight, 4 rows by 2 columns, with one row per rank. Each rank produces one of the 4 hidden units. Right: the second weight, 2 rows by 4 columns, with one column per rank. Each rank reads one of the 4 hidden units." style="background: #fff; padding: 8px; border-radius: 6px;">
-
-*Image: own diagram.*
+1. Each rank gets a quarter of `fc1`, the weights that make one hidden unit, and a quarter of `fc2`, the weights that read that unit.
+2. **Column-wise (`fc1`):** each rank makes its own hidden unit from the full input. Nothing is sent.
+3. **Row-wise (`fc2`):** each rank multiplies its hidden unit by its piece of the weight. That is its share of the output.
+4. One [`all_reduce`](../01-communication-primitives.md#all_reduce) adds the shares. It is the only communication.
 
 > [!WARNING]
 > **"Column-wise" and "row-wise" do not refer to the rows and columns of `nn.Linear.weight`.** The names come from the math convention \\( y = xW \\), where \\( W \\) is `(in, out)`. PyTorch stores the transpose, `(out, in)`. So:
@@ -56,9 +43,15 @@ Term \\( r \\) needs only hidden unit \\( r \\) and column \\( r \\) of \\( W_2 
 >
 > Remember them by what they split: column-wise = output, row-wise = input.
 
+The two styles on their own, drawn the way the names mean it:
+
+<img src="images/tp_colwise_rowwise_equivalent.svg" alt="Two panels, each showing a matrix product on one device and the equivalent product on 4 ranks. Column-wise: x = 1, 2 times W1 with 2 rows and 4 columns gives h = 1, 2, 3, -1. On 4 ranks each rank holds one column of W1 and makes one hidden unit, with no communication. Row-wise: a = 1, 2, 3, 0 times W2 with 4 rows and 2 columns gives y = 6, 14. On 4 ranks each rank holds one hidden unit and one row of W2 and makes a share: 1, 1 then 2, 4 then 3, 9 then 0, 0. An all_reduce adds the shares into y = 6, 14 on every rank." style="background: #fff; padding: 8px; border-radius: 6px;">
+
+*Image: own diagram, after the [tensor parallelism figure](https://huggingface.co/docs/text-generation-inference/en/conceptual/tensor_parallelism) in the Hugging Face TGI docs. The numbers are the ones of the snippet below.*
+
 ### By hand
 
-Plain tensors and one collective. Every rank creates the full weights only to slice its own piece out, so the snippet stays short:
+Plain tensors and one collective:
 
 ```python
 x = torch.tensor([[1.0, 2.0]], device=device)  # the input: the same on every rank
@@ -81,15 +74,9 @@ show("hidden unit", h.tolist(), "| my share", share.tolist(), "| y", y.tolist())
 # [rank 3] hidden unit [[-1.0]] | my share [[0.0, 0.0]] | y [[6.0, 14.0]]
 ```
 
-<img src="images/tp_pair_numbers.svg" alt="Four rows, one per rank. Every rank has x = 1, 2. Rank 0 has the row 1, 0 and makes hidden 1. Rank 1 has 0, 1 and makes 2. Rank 2 has 1, 1 and makes 3. Rank 3 has 1, -1 and makes -1, which ReLU turns into 0. Their columns of the second weight are 1,1 then 1,2 then 1,3 then 1,4, giving the shares 1,1 then 2,4 then 3,9 then 0,0. After the all_reduce every rank has y = 6, 14." style="background: #fff; padding: 8px; border-radius: 6px;">
-
-*Image: own diagram. The numbers are the ones the snippet prints.*
-
-Check it against one device: \\( h = (1, 2, 3, -1) \\), \\( a = (1, 2, 3, 0) \\), \\( y = (1+2+3+0,\ 1+4+9+0) = (6, 14) \\).
-
 ### The same thing with DTensor
 
-A [DTensor](../02-device-mesh-and-dtensor.md#dtensor) carries its layout, so the two cuts are just two placements, and the layout of every result follows by itself. `calls` is a small helper that records which collectives DTensor runs. Its code is on the [next page](./02-usage.md#setup-for-these-pages).
+With [DTensor](../02-device-mesh-and-dtensor.md#dtensor) the two cuts are two placements, and the layout of every result follows by itself. `calls` records which collectives DTensor runs (its code is on the [next page](./02-usage.md#setup-for-these-pages)).
 
 ```python
 import torch.nn.functional as F
@@ -119,8 +106,6 @@ show("h", h.placements, h.to_local().tolist(), "| y", y.placements, y.to_local()
 # [rank 3] h (Shard(dim=1),) [[-1.0]] | y (Partial(sum),) [[0.0, 0.0]] | collectives before: [] after: ['all_reduce'] | out [[6.0, 14.0]]
 ```
 
-Read the placements from left to right:
-
 ```text
 x           Replicate      every rank has all of it
 h = W1 x    Shard(1)       cut on the feature dim: one hidden unit per rank
@@ -129,24 +114,22 @@ y = W2 a    Partial(sum)   every rank has a share, the value is the sum
 out         Replicate      after the all_reduce
 ```
 
-No collective ran before `redistribute`. This is the whole of tensor parallelism: **weights as DTensors, and one `Partial -> Replicate` at the end of each pair.**
+No collective ran before `redistribute`. That is all of tensor parallelism: **weights as DTensors, and one `Partial -> Replicate` at the end of each pair.**
 
 ---
 
 ## Why the order is column, then row
-
-Each kind of layer needs its input in one layout and produces its output in another:
 
 | Layer | Needs its input as | Produces |
 |---|---|---|
 | column-wise `Linear` | `Replicate` (everyone has all of it) | `Shard(-1)` (cut on the last dim) |
 | row-wise `Linear` | `Shard(-1)` | `Partial` (shares to be added) |
 
-The output of a column-wise layer is exactly what a row-wise layer needs, so nothing has to be moved between them. One `all_reduce` after the row-wise layer makes the result `Replicate` again, which is what the next column-wise layer needs.
+- The output of a column-wise layer is exactly the input a row-wise layer needs, so nothing moves between them.
+- The `all_reduce` after the row-wise layer gives `Replicate` again, ready for the next column-wise layer.
+- Between the two, only operations that treat each feature on its own are allowed (`relu`, `gelu`, dropout). One that mixes features (`LayerNorm`, a softmax over features) cannot run on a slice.
 
-What may sit **between** the two: anything that treats each feature on its own, such as `relu`, `gelu` or dropout. It keeps the tensor cut the same way. An operation that mixes features (a `LayerNorm` over the hidden dim, a softmax over features) cannot run on a slice, and would force a gather first.
-
-A transformer block has exactly two such pairs:
+A transformer block has two such pairs:
 
 | Pair | Column-wise | Between | Row-wise |
 |---|---|---|---|
@@ -157,21 +140,21 @@ A transformer block has exactly two such pairs:
 
 ## Attention: the heads are the slices
 
-The q, k and v projections are cut by output. Their output dim is `heads x head_dim`, so with 8 heads and 4 ranks every rank gets the features of 2 whole heads.
+The q, k and v projections are cut by output, and their output is `heads x head_dim`. With 8 heads and 4 ranks, every rank gets 2 whole heads.
 
-Attention never mixes heads: each head computes its own scores from its own q and k, and its own output from its own v. So a rank can run complete attention for the heads it has. The heads only meet in the output projection, which reads all of them. That projection is cut by input, so again every rank computes a share, and one `all_reduce` adds them.
+Attention never mixes heads, so a rank runs complete attention for the heads it has. The heads meet only in the output projection, which is cut by input: every rank computes a share, and one `all_reduce` adds them.
 
 <img src="images/tp_block.svg" alt="One transformer block on 4 ranks. Attention half: the norm is full size on every rank, the q, k, v projections are column-wise, attention runs on a quarter of the heads, the output projection is row-wise, then an all_reduce. MLP half: the norm is full size, fc1 is column-wise, GELU runs on a quarter of the hidden units, fc2 is row-wise, then an all_reduce. The residual stream and the norms hold the full tensor on every rank." style="background: #fff; padding: 8px; border-radius: 6px;">
 
 *Image: own diagram.*
 
-This only works when the cut falls **between** heads: the number of heads must be a multiple of the TP degree. See [Gotchas](./03-combining-and-gotchas.md#gotchas).
+The cut must fall **between** heads: the number of heads must be a multiple of the TP degree. See [Gotchas](./03-combining-and-gotchas.md#gotchas).
 
 ---
 
 ## Backward
 
-Follow the gradient back through the pair. `x` is a plain tensor here, standing in for the output of an earlier layer:
+The same pair, with `x` as a plain tensor standing in for the output of an earlier layer:
 
 ```python
 import torch.nn.functional as F
@@ -198,10 +181,10 @@ show("backward ran:", calls, "| dL/dW1 (my row)", W1.grad.to_local().tolist(),
 # [rank 3] backward ran: ['all_reduce'] | dL/dW1 (my row) [[0.0, 0.0]] | dL/dW2 (my column) [[0.0], [0.0]] | dL/dx [[6.0, 7.0]]
 ```
 
-- **Weight gradients need no communication.** The gradient of rank `r`'s row of \\( W_1 \\) and of its column of \\( W_2 \\) depends only on things rank `r` already has. They come out cut the same way as the weights, so the optimizer on each rank updates its own slice.
-- **The gradient of the input needs one `all_reduce`.** Every rank used \\( x \\) with a different slice of \\( W_1 \\), so every rank holds only a share of \\( \partial L / \partial x \\): `(2, 0)`, `(0, 3)`, `(4, 4)` and `(0, 0)`. They add up to `(6, 7)`.
+- **Weight gradients need no communication.** They depend only on what the rank already has, and come out cut the same way as the weights, so each rank's optimizer updates its own slice.
+- **The gradient of the input needs one `all_reduce`.** Every rank used \\( x \\) with a different slice of the first weight, so it holds only a share of \\( \partial L / \partial x \\): `(2, 0)`, `(0, 3)`, `(4, 4)` and `(0, 0)`, which add up to `(6, 7)`.
 
-It is the forward pass mirrored: forward ends with shares of the output, backward ends with shares of the input gradient.
+Forward ends with shares of the output, backward ends with shares of the input gradient.
 
 ---
 
@@ -215,19 +198,15 @@ For one pair with input and output of shape `(batch, sequence, dim)`:
 | Backward | 1 `all_reduce` for each column-wise layer that the input feeds | a tensor of the input's size |
 | Weight gradients | none | |
 
-Three things follow.
-
-- **What travels is activations, not weights.** The size of the traffic grows with batch and sequence length, not with the size of the model.
-- **It is in the middle of the computation.** A block cannot go on until its `all_reduce` is back. With DDP the gradient exchange can overlap with the rest of backward. Here the compute waits, twice per block in each direction.
-- **Attention pays three times in backward** when q, k and v each convert their input on their own. That can be brought down to one. See [Usage](./02-usage.md#one-all_reduce-instead-of-three).
-
-This is why TP is kept to GPUs with a fast link between them, in practice the GPUs of one machine. More on that in [Combining & Gotchas](./03-combining-and-gotchas.md#what-it-costs).
+- **Activations travel, not weights.** The traffic grows with batch and sequence length, not with the size of the model.
+- **The compute waits for it.** A block cannot go on until its `all_reduce` is back, twice per block in each direction. This is why TP is kept to GPUs with a fast link, in practice one machine. See [what it costs](./03-combining-and-gotchas.md#what-it-costs).
+- **Attention pays three times in backward** when q, k and v each convert their input on their own. That can be brought down to [one](./02-usage.md#one-all_reduce-instead-of-three).
 
 ---
 
 ## What it saves, and what it does not
 
-Measured on a 4-block transformer with `dim = 1024`, batch 8, sequence 256, one forward and backward (the code is in [Combining & Gotchas](./03-combining-and-gotchas.md#what-it-costs)):
+A 4-block transformer with `dim = 1024`, batch 8, sequence 256, one forward and backward ([code](./03-combining-and-gotchas.md#what-it-costs)):
 
 | On one GPU | Whole model on that GPU | Tensor parallel over 4 |
 |---|---|---|
